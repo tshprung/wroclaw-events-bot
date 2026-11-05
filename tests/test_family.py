@@ -20,6 +20,14 @@ from src.models import Event
 from src.storage import SCHEMA, connect, get_child_classification, save_child_classification
 from src.telegram import message_chunks
 
+AGE_QUOTE = "Zajęcia dla dzieci 1-6 lat."
+
+
+def age_evidence():
+    return [dict(age_months=age, evidence_type="explicit_age", source_quote=AGE_QUOTE,
+                 activity_quote=AGE_QUOTE) for age in [18, 60]]
+
+
 NOW = datetime(2026, 10, 21, 10, tzinfo=tz.gettz("Europe/Warsaw"))
 PREFS = FamilyPreferences((18, 60), ("Wrocław", "Siechnice"))
 
@@ -47,7 +55,9 @@ class FamilyTests(unittest.TestCase):
         for title, expected in [("6–24 miesięcy", (18,)), ("3-6 lat", (60,)),
                                 ("0-6 lat", (18, 60)), ("od 6 lat", ()),
                                 ("od 18 miesięcy", (18, 60)), ("wiek 6+", ()),
-                                ("6-24 mies.", (18,))]:
+                                ("6-24 mies.", (18,)), ("dla dzieci w wieku 5 lat", (60,)),
+                                ("od 3. roku życia", (60,)), ("1,5-3 lat", (18,)),
+                                ("od 1.5 roku życia", (18, 60))]:
             with self.subTest(title=title):
                 self.assertEqual(_explicit_matches(title, PREFS), expected)
 
@@ -72,10 +82,10 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(load_family_preferences().ages_months, (18, 60))
 
     def decision(self, **updates):
-        data = dict(is_cinema_screening=False, suitable_ages_months=[60], locality="Wrocław", location_evidence="Wrocław",
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[60], locality="Wrocław", location_evidence="Wrocław",
                     confidence=0.9, reason="Workshop explicitly for preschool children", event_description="A hands-on craft workshop.")
         data.update(updates)
-        return _validate_decision(data, event(), "", PREFS)
+        return _validate_decision(data, event(), AGE_QUOTE, PREFS)
 
     def test_either_child_is_enough(self):
         for matches in [[18], [60], [18, 60]]:
@@ -83,29 +93,29 @@ class FamilyTests(unittest.TestCase):
         self.assertFalse(self.decision(suitable_ages_months=[]).relevant)
 
     def test_nearby_and_distant_localities(self):
-        data = dict(is_cinema_screening=False, suitable_ages_months=[18], locality="Siechnice", location_evidence="Siechnice",
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[18], locality="Siechnice", location_evidence="Siechnice",
                     confidence=0.9, reason="Toddler activity", event_description="A sensory play session.")
-        match = _validate_decision(data, event(venue="Siechnice"), "", PREFS)
+        match = _validate_decision(data, event(venue="Siechnice"), AGE_QUOTE, PREFS)
         self.assertTrue(match.relevant)
         self.assertIn("drive time unverified", match.summary())
         data.update(locality="Warszawa", location_evidence="Warszawa")
-        self.assertFalse(_validate_decision(data, event(venue="Warszawa"), "", PREFS).relevant)
+        self.assertFalse(_validate_decision(data, event(venue="Warszawa"), AGE_QUOTE, PREFS).relevant)
 
     def test_default_event_city_does_not_prove_location(self):
-        data = dict(is_cinema_screening=False, suitable_ages_months=[60], locality="Wrocław", location_evidence="Wrocław",
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[60], locality="Wrocław", location_evidence="Wrocław",
                     confidence=0.9, reason="Workshop", event_description="A hands-on craft workshop.")
-        self.assertFalse(_validate_decision(data, event(venue=None), "", PREFS).relevant)
+        self.assertFalse(_validate_decision(data, event(venue=None), AGE_QUOTE, PREFS).relevant)
 
     def test_invalid_classifier_types_rejected(self):
-        for data in [dict(is_cinema_screening=False, suitable_ages_months=[True]), dict(is_cinema_screening=False, suitable_ages_months=[19]),
+        for data in [dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[True]), dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[19]),
                      dict(confidence="high"), dict(confidence=float("nan")), dict(reason="")]:
             with self.subTest(data=data), self.assertRaises(ValueError):
                 self.decision(**data)
 
     def test_title_age_restriction_overrides_model_match(self):
-        data = dict(is_cinema_screening=False, suitable_ages_months=[18, 60], locality="Wrocław", location_evidence="Wrocław",
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[18, 60], locality="Wrocław", location_evidence="Wrocław",
                     confidence=0.9, reason="Workshop", event_description="A hands-on craft workshop.")
-        result = _validate_decision(data, event(title="Warsztaty 3-6 lat"), "", PREFS)
+        result = _validate_decision(data, event(title="Warsztaty 3-6 lat"), AGE_QUOTE, PREFS)
         self.assertEqual(result.suitable_ages_months, (60,))
 
     def test_museums_theatre_and_concerts_reach_classifier(self):

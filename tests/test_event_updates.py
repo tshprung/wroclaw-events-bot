@@ -20,6 +20,14 @@ from src.sources.parsers import parse_krajownik_wroclaw_wydarzenia
 from src.storage import connect, insert_event_if_new, list_events_for_upcoming_digest, save_child_classification
 from src.telegram import TelegramClient
 
+AGE_QUOTE = "Zajęcia dla dzieci 1-6 lat."
+
+
+def age_evidence():
+    return [dict(age_months=age, evidence_type="explicit_age", source_quote=AGE_QUOTE,
+                 activity_quote=AGE_QUOTE) for age in [18, 60]]
+
+
 WARSAW = tz.gettz('Europe/Warsaw')
 NOW = datetime(2026, 10, 30, 9, tzinfo=WARSAW)
 START = datetime(2026, 10, 31, 17, tzinfo=WARSAW)
@@ -120,10 +128,10 @@ class SeriesAndDescriptionTests(unittest.TestCase):
         self.assertTrue(event_is_excluded(replace(CARD, raw_date_text='Rodzinne seanse z konkursami 7 Listopada 2026')))
 
     def test_ambiguous_movie_title_is_rejected_by_classifier(self):
-        data = dict(is_cinema_screening=True, suitable_ages_months=[60], locality='Wrocław',
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=True, suitable_ages_months=[60], locality='Wrocław',
             location_evidence='Wrocław', confidence=0.99, reason='Family-friendly film',
             event_description='A family film screening at Cinema City.')
-        result = _validate_decision(data, replace(PARADE, title='Przepis na święta'), 'Wrocław', load_family_preferences())
+        result = _validate_decision(data, replace(PARADE, title='Przepis na święta'), 'Wrocław. ' + AGE_QUOTE, load_family_preferences())
         self.assertFalse(result.relevant)
         self.assertIn('Cinema screenings', result.reason)
 
@@ -131,17 +139,17 @@ class SeriesAndDescriptionTests(unittest.TestCase):
         ev = replace(PARADE, title='Warsztaty tworzenia filmów dla dzieci', venue='Kino Nowe Horyzonty',
                      url='https://example.org/workshop')
         self.assertFalse(event_is_excluded(ev))
-        data = dict(is_cinema_screening=False, suitable_ages_months=[60], locality='Wrocław',
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[60], locality='Wrocław',
             location_evidence='Wrocław', confidence=0.9, reason='Hands-on workshop',
             event_description='Children create their own stop-motion animations.')
-        self.assertTrue(_validate_decision(data, ev, 'Wrocław', load_family_preferences()).relevant)
+        self.assertTrue(_validate_decision(data, ev, 'Wrocław. ' + AGE_QUOTE, load_family_preferences()).relevant)
 
     def test_classifier_cinema_flag_must_be_boolean(self):
         data = dict(suitable_ages_months=[60], locality='Wrocław', location_evidence='Wrocław',
                     confidence=0.9, reason='Workshop', event_description='Hands-on craft workshop.')
         for bad in [None, 'false', 0]:
             with self.subTest(value=bad), self.assertRaises(ValueError):
-                _validate_decision(dict(data, is_cinema_screening=bad), PARADE, 'Wrocław', load_family_preferences())
+                _validate_decision(dict(data, is_cinema_screening=bad), PARADE, 'Wrocław. ' + AGE_QUOTE, load_family_preferences())
 
     def test_blocks_both_series_across_sources_and_future_weeks(self):
         cfg = load_blocklist()
@@ -179,14 +187,14 @@ class SeriesAndDescriptionTests(unittest.TestCase):
     def test_standalone_age_badge_excludes_toddler(self):
         prefs = load_family_preferences()
         self.assertEqual(_explicit_matches(BAAACH.title, prefs), (60,))
-        data = dict(is_cinema_screening=False, suitable_ages_months=[18, 60], locality='Wrocław', location_evidence='Wrocław',
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[18, 60], locality='Wrocław', location_evidence='Wrocław',
                     confidence=0.9, reason='Model thinks both children fit', event_description='A theatre performance for ages 3+.')
-        self.assertEqual(_validate_decision(data, BAAACH, 'Wrocław', prefs).suitable_ages_months, (60,))
+        self.assertEqual(_validate_decision(data, BAAACH, 'Wrocław. ' + AGE_QUOTE, prefs).suitable_ages_months, (60,))
 
     def test_description_required_for_positive_classifier_result(self):
-        data = dict(is_cinema_screening=False, suitable_ages_months=[60], locality='Wrocław', location_evidence='Wrocław', confidence=0.9, reason='Fits')
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[60], locality='Wrocław', location_evidence='Wrocław', confidence=0.9, reason='Fits')
         with self.assertRaises(ValueError):
-            _validate_decision(data, PARADE, 'Wrocław', load_family_preferences())
+            _validate_decision(data, PARADE, 'Wrocław. ' + AGE_QUOTE, load_family_preferences())
 
     def test_description_survives_cached_classification(self):
         conn = connect(':memory:')

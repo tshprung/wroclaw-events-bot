@@ -28,6 +28,7 @@ class ChildDecision:
     suitable_ages_months: tuple[int, ...] = ()
     locality: str | None = None
     event_description: str = ""
+    child_evidence: tuple[dict, ...] = ()
 
     def summary(self) -> str:
         description = self.event_description or "Event description unavailable; see the linked event page."
@@ -38,29 +39,36 @@ class ChildDecision:
 
 # Units are mandatory: date/time ranges such as 10-12 must never become ages.
 _UNITS = r"(mies(?:iac(?:a|e|y)?|iec(?:y|e)?)?|months?|lat|lata|years?|rok|roku)"
-_RANGE = re.compile(r"(?<![\d:.,])(\d{1,3})\s*(?:-|–|—|do)\s*(\d{1,3})\s*" + _UNITS + r"\b", re.I)
-_MIN = re.compile(r"\bod\s+(\d{1,3})\s*" + _UNITS + r"\b", re.I)
+_AGE_NUMBER = r"(\d{1,3}(?:[.,]\d+)?)"
+_RANGE = re.compile(r"(?<![\d:.,])" + _AGE_NUMBER + r"\s*(?:-|–|—|do)\s*" + _AGE_NUMBER + r"\s*" + _UNITS + r"\b", re.I)
+_MIN = re.compile(r"\bod\s+" + _AGE_NUMBER + r"\.?\s*" + _UNITS + r"\b", re.I)
+_EXACT = re.compile(r"\b(?:w wieku|wiek)\s+" + _AGE_NUMBER + r"\s*" + _UNITS + r"\b", re.I)
 _PLUS = re.compile(r"(?<![\w.,:])(\d{1,2})\s*\+(?!\w)", re.I)
 
 
 def _explicit_matches(text: str, prefs: FamilyPreferences) -> tuple[int, ...] | None:
     text = fold(text)
-    ranges: list[tuple[int, int | None]] = []
+    ranges: list[tuple[float, float | None]] = []
     for m in _RANGE.finditer(text):
-        a, b = int(m[1]), int(m[2])
+        a, b = float(m[1].replace(",", ".")), float(m[2].replace(",", "."))
         factor = 1 if m[3].startswith(("mies", "month")) else 12
         if a <= b:
             # "3-5 years" includes children throughout their fifth year.
-            ranges.append((a * factor, b * factor + (11 if factor == 12 else 0)))
+            ranges.append((a * factor, b * factor + (11 if factor == 12 and b.is_integer() else 0)))
     if not ranges:
         # Mixed-unit upper limits need semantic interpretation, not a minimum-only shortcut.
         if re.search(r"\bdo\s+\d", text):
             return None
         for m in _MIN.finditer(text):
             factor = 1 if m[2].startswith(("mies", "month")) else 12
-            ranges.append((int(m[1]) * factor, None))
+            ranges.append((float(m[1].replace(",", ".")) * factor, None))
         for m in _PLUS.finditer(text):
             ranges.append((int(m[1]) * 12, None))
+        for m in _EXACT.finditer(text):
+            factor = 1 if m[2].startswith(("mies", "month")) else 12
+            number = float(m[1].replace(",", "."))
+            age = number * factor
+            ranges.append((age, age + (11 if factor == 12 and number.is_integer() else 0)))
     if not ranges:
         return None
     # Preserve disjoint ranges: ages 0-2 and 7-10 must not imply ages 3-6.
@@ -84,6 +92,45 @@ def _fetch_event_context(session: requests.Session, event: Event, verify_ssl: bo
         return _page_text(res.text) if res.status_code < 400 else ""
     except requests.RequestException:
         return ""
+
+
+_ACCESS = {"open_family_activity", "general_spectator", "restricted_school_or_competition", "adult_or_trade_event", "unknown"}
+_EVIDENCE_TYPES = {"explicit_age", "preschool_program", "toddler_program"}
+_PRESCHOOL = re.compile(r"\bprzedszkolak\w*\b|\bdzieci\b.{0,45}\bprzedszkoln\w*\b|\bpreschool\w*\b")
+_TODDLER = re.compile(r"\bniemowl\w*\b|\bdla malu(?:ch|sz)\w*\b|\bstref\w* malu(?:ch|sz)\w*\b|\btoddlers?\b|\bbab(?:y|ies)\b")
+_ACTIVITY = re.compile(r"\b(?:warsztat\w*|zajec\w*|zabaw\w*|spektakl\w*|teatr\w*|koncert\w*|czytan\w*|animacj\w*|sensory\w*|workshops?|play\w*|performances?|story\w*|music\w*)\b")
+
+
+def _supported_children(data: dict, matches: list[int], context: str, prefs: FamilyPreferences):
+    """Only accept age-specific programmes with verifiable source excerpts."""
+    access = data.get("participation_access")
+    proofs = data.get("child_evidence")
+    if not isinstance(access, str) or access not in _ACCESS or not isinstance(proofs, list):
+        raise ValueError("Classifier must supply programme access and child evidence")
+    supported = {}
+    for proof in proofs:
+        if not isinstance(proof, dict):
+            raise ValueError("Invalid child evidence")
+        age, kind = proof.get("age_months"), proof.get("evidence_type")
+        quote, activity = proof.get("source_quote"), proof.get("activity_quote")
+        if (type(age) is not int or age not in prefs.ages_months or not isinstance(kind, str)
+                or kind not in _EVIDENCE_TYPES or not isinstance(quote, str) or not isinstance(activity, str)):
+            raise ValueError("Invalid age-specific source evidence")
+        q, a = fold(quote), fold(activity)
+        if not q or not a or q not in context or a not in context or not _ACTIVITY.search(a):
+            continue
+        if kind == "explicit_age":
+            explicit = _explicit_matches(quote, prefs)
+            valid = explicit is not None and age in explicit
+        elif kind == "preschool_program":
+            valid = 36 <= age <= 71 and bool(_PRESCHOOL.search(q))
+        else:
+            valid = age < 36 and bool(_TODDLER.search(q))
+        if valid and age in matches:
+            supported[age] = proof
+    if access != "open_family_activity":
+        return [], ()
+    return [age for age in matches if age in supported], tuple(supported.values())
 
 
 def _validate_decision(data: dict, event: Event, page_text: str, prefs: FamilyPreferences) -> ChildDecision:
@@ -117,7 +164,12 @@ def _validate_decision(data: dict, event: Event, page_text: str, prefs: FamilyPr
     if not isinstance(description, str) or (matches and not description.strip()):
         raise ValueError("A matching event must have a factual event description")
     description = re.sub(r"\s+", " ", description).strip()[:600]
+    matches, proofs = _supported_children(data, matches, context, prefs)
+    if confidence < 0.85:
+        matches, proofs = [], ()
     relevant = bool(matches) and location_verified and prefs.allows_locality(locality) and not cinema
+    if not matches:
+        reason = "No confident, source-backed programme for a toddler or preschool child open to this family"
     if not location_verified:
         reason = "Event location could not be verified"
     elif not prefs.allows_locality(locality):
@@ -126,7 +178,7 @@ def _validate_decision(data: dict, event: Event, page_text: str, prefs: FamilyPr
         reason = "Cinema screenings are excluded by preference"
     return ChildDecision(relevant, None, None, float(confidence), reason[:500],
                          tuple(x for x in prefs.ages_months if x in matches), locality if location_verified else None,
-                         description)
+                         description, proofs)
 
 
 def _openai_classify(event: Event, page_text: str, prefs: FamilyPreferences) -> ChildDecision | None:
@@ -136,8 +188,25 @@ def _openai_classify(event: Event, page_text: str, prefs: FamilyPreferences) -> 
     prompt = f"""Evaluate this event for children aged {list(prefs.ages_months)} MONTHS.
 An event may suit either child; it does not have to suit both. Evaluate each separately.
 Distinguish participation from merely being allowed to accompany an older sibling.
-An accompanying child is NOT a suitable participant unless there is a credible activity for that age.
-Family wording alone does not prove suitability. Respect explicit age restrictions, including months.
+Be CONSERVATIVE: return a child age ONLY when the organiser explicitly provides a programme
+for that age range or an unambiguous preschool/toddler programme. Unknown suitability means exclude.
+For each matched child, quote exact source evidence for the age audience AND the actual activity.
+Each quote must be ONE contiguous source excerpt. Never join passages with ellipses or paraphrase;
+choose one short activity sentence rather than stitching several paragraphs together.
+An accompanying child, a spectator, browsing stalls, listening to adult music, a photobooth,
+autographs, food, free entry, cartoons/anime branding or 'all ages welcome' do NOT prove a child programme.
+Do not invent enjoyment or participation just because a five-year-old could physically attend.
+Exclude adult-interest/wedding/trade fairs and adult meditation/mantra concerts even with incidental attractions.
+Exclude spectator/professional sports meets without an explicit young-child programme.
+Exclude school-team, club and competitor tournaments requiring school enrolment, training or team entry.
+Do NOT infer preschool eligibility from classes 0-IV, birth years, the word 'children',
+or the name of a school/kindergarten venue. Public beginner try-out sessions explicitly for ages
+including 5 or toddlers can qualify; a competition category alone cannot.
+Ordinary registration/booking for a public children's workshop is fine.
+Theatre, storytelling and music DESIGNED for young children can qualify as open_family_activity
+even if the child watches/listens; general_spectator means a general-audience event or competition,
+not a performance specifically created for the quoted preschool/toddler age group.
+Respect explicit age restrictions, including months. Do not use related events or site navigation as evidence.
 Theatre, concerts, museum workshops, all prices and all languages are allowed.
 Cinema/film screenings are EXCLUDED, including family cinema mornings, dome/spherical
 cinema, premieres, and screenings bundled with quizzes, competitions or short activities.
@@ -147,6 +216,11 @@ it takes place in a cinema or mentions a film. Assess the event itself, not rela
 Find the actual physical event locality. Do not use the publisher's address, navigation,
 related events, or the fact that it came from a Wrocław feed as location evidence.
 Return is_cinema_screening (boolean), suitable_ages_months (array containing only matching ages from {list(prefs.ages_months)}),
+participation_access (one of: open_family_activity, general_spectator, restricted_school_or_competition,
+adult_or_trade_event, unknown), child_evidence (array, empty when no child qualifies; each entry has
+age_months, evidence_type [explicit_age/preschool_program/toddler_program], source_quote [verbatim
+age/audience excerpt, e.g. 'dla dzieci 3-6 lat' or 'dla przedszkolaków'], activity_quote [verbatim
+excerpt describing the organised activity, e.g. workshops, play, theatre, storytelling or children's music]),
 locality (canonical Polish town/city name or null), location_evidence (verbatim excerpt
 containing that locality, or null), confidence (number 0..1), reason (brief internal suitability explanation),
 event_description (1-3 concise English sentences, maximum 500 characters).
@@ -189,17 +263,9 @@ def classify_event(conn, session: requests.Session, event: Event, fingerprint: s
         return ChildDecision(bool(cached["relevant"]), cached["age_min"], cached["age_max"],
                              cached["confidence"], cached["reason"],
                              tuple(extra["suitable_ages_months"]), extra["locality"],
-                             extra.get("event_description", ""))
+                             extra.get("event_description", ""), tuple(extra.get("child_evidence", [])))
     page_text = _fetch_event_context(session, event, verify_ssl)
-    # Only explicit title ages and a named venue locality can bypass the LLM.
-    matches = _explicit_matches(event.title, prefs)
-    venue = fold(event.venue or "")
-    towns = [town for town in prefs.nearby_localities
-             if re.search(r"(?<!\w)" + re.escape(fold(town)) + r"(?!\w)", venue)]
     decision = _openai_classify(event, page_text, prefs)
-    if decision is None and not (os.environ.get("OPENAI_API_KEY") or "").strip() and matches is not None and len(towns) == 1:
-        decision = ChildDecision(bool(matches), None, None, 0.95,
-                                 "Explicit title age range; locality named in venue", matches, towns[0])
     if decision is None:
         # Temporary failures remain retryable, never cached as a permanent rejection.
         return ChildDecision(False, None, None, 0.0, "No reliable family classification available")
@@ -210,5 +276,6 @@ def classify_event(conn, session: requests.Session, event: Event, fingerprint: s
         age_min=decision.age_min, age_max=decision.age_max, confidence=decision.confidence,
         reason=decision.reason, policy_version=prefs.policy_version,
         decision_json=json.dumps({"suitable_ages_months": decision.suitable_ages_months,
-                                  "locality": decision.locality, "event_description": decision.event_description}))
+                                  "locality": decision.locality, "event_description": decision.event_description,
+                                  "child_evidence": decision.child_evidence}))
     return decision

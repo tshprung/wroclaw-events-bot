@@ -10,6 +10,36 @@ schedule:
 # Fields on a rule are AND-ed; use title_all when every fragment must appear in the title.
 rules:
   # Series-level rules deliberately omit event IDs/dates so future weekly listings stay blocked.
+  - note: Rejected spectator swimming meet (all editions)
+    title_all: [memorial, petrusewicza]
+  - note: Rejected spectator swimming meet (URL)
+    url_contains: memorial-marka-petrusewicza
+
+  - note: Rejected school chess competition
+    title_all: [gambit, soweczki]
+  - note: Rejected school chess competition (URL)
+    url_contains: gambit-soweczki
+
+  - note: Rejected anime shopping market
+    title_all: [targi, unikatow, anime]
+  - note: Rejected anime shopping market (URL)
+    url_contains: targi-unikatow-anime
+
+  - note: Rejected adult mantra concert series
+    title_all: [koncert, mantr, sangeeta]
+  - note: Rejected adult mantra concert series (URL)
+    url_contains: koncert-mantr-ma-sangeeta-anand
+
+  - note: Rejected wedding fair series
+    title_all: [festiwal, slubnych, marzen]
+  - note: Rejected wedding fair series (URL)
+    url_contains: festiwal-slubnych-marzen
+
+  - note: Rejected club competition series
+    title_all: [pretorian, golden, series]
+  - note: Rejected club competition series (URL)
+    url_contains: pretorian-golden-series
+
   - note: Unwanted recurring Tajemnice Uniwersytetu Wrocławskiego tours
     title_all:
       - tajemnice

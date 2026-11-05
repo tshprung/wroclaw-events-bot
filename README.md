@@ -22,6 +22,11 @@ Collect upcoming events in Wrocław from ~30 **HTTP-only** sources (no login/cap
   may suit **either child**. Age suitability is used internally for filtering.
   Notifications describe what happens at the event instead of explaining why it suits a child.
   No weekday, nap, price, or language restrictions are applied.
+- A match requires verbatim organiser evidence for the child's age/preschool/toddler
+  audience and the organised activity, public family access, and classification confidence
+  of at least 0.85. Uncertain suitability is withheld. School/club competitions, adult-interest
+  fairs and general spectator events do not qualify just because a child can attend, browse,
+  watch, sing along or use a photobooth. Targeted children's performances remain eligible.
 - Theatre, concerts, and museum activities are evaluated for child suitability;
   they are no longer rejected simply because of their category or venue.
 - Cinema/film screenings are excluded, including family cinema mornings, dome/spherical
@@ -36,9 +41,9 @@ Collect upcoming events in Wrocław from ~30 **HTTP-only** sources (no login/cap
   **Start time unconfirmed**. Set `EVENT_WINDOW_INCLUDE_UNDATED=0` to exclude
   events with no resolvable date (date-only events may still have unknown times).
   Generic link sources still need dedicated parsers to reliably extract performance times.
-- `OPENAI_API_KEY` enables detailed age and locality classification;
-  `CHILD_FILTER_MODEL` defaults to `gpt-5-mini`. Without a key, only explicit
-  title age ranges with a named allowed locality in the venue can qualify.
+- `OPENAI_API_KEY` is required for new age/programme and locality classification;
+  `CHILD_FILTER_MODEL` defaults to `gpt-5-mini`. Without a usable classifier,
+  unclassified events are withheld rather than guessed from titles.
   Model/network failures are not cached. Cached decisions are invalidated when
   family preferences change, and legacy 0–6 classifications are re-evaluated.
 - The daily upcoming digest applies the same preferences as new-event posts.
