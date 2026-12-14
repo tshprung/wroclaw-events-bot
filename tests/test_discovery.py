@@ -137,3 +137,41 @@ class Delivery(TestCase):
             post.return_value.status_code=200
             post.return_value.json.return_value={'ok':True,'result':{'message_id':17}}
             self.assertEqual(TelegramClient('fake').send_message('test','message'),17)
+
+class Rollout(TestCase):
+    def test_isolated_cron_edit(self):
+        from project.activate import rewrite,CRON
+        other='5 4 * * * /other-job\n'
+        source=other+'# 5 6-22/2 * * * cd /opt/wroclaw-events-bot && python -m src.main\n'
+        new,old=rewrite(source)
+        self.assertEqual(new,other+CRON+'\n')
+        self.assertEqual(rewrite(new)[0],new)
+        with self.assertRaises(RuntimeError): rewrite(other)
+
+    def test_upper_bound(self):
+        from src.child_filter import _explicit_matches
+        self.assertEqual(_explicit_matches('dzieci w wieku do lat 2',load_family_preferences()),(20,))
+
+    def test_branch_closure(self):
+        from src.review import detail
+        e=replace(EV,title='Mały Picasso',raw_date_text='CAL Jagodno')
+        with patch('src.review.fetch',side_effect=[
+                '<main>'+TEXT+'</main>','<a href="https://biblioteka.wroc.pl/harmonogram-dzialan-1/">week</a>',
+                '<ul><li>Mały Picasso | Brak miejsc</li></ul>']):
+            self.assertEqual(detail(e),'')
+
+    def test_latest_inventory(self):
+        from src.review import review
+        with connect(':memory:') as db, patch('src.review.detail',side_effect=[TEXT,TEXT,TEXT+' Brak miejsc']), \
+                patch('src.review.extract',return_value=DATA) as call:
+            row=replace(EV,raw_date_text='Dla dzieci')
+            for n in (1,1,0):
+                self.assertEqual(len(review(db,[row],NOW,10,90)),n)
+            call.assert_called_once()
+
+    def test_museum_join(self):
+        src=Source('mnwr','','https://mnwr.pl/category/edukacja/','organiser')
+        doc='<article class="education-news"><header><a href="/abc-123/"><h2>Kolory</h2></a></header>Warsztaty dla dzieci</article>'
+        with patch('src.discovery.fetch',return_value='<a href="https://mnwr.pl/abc-123/">Pawilon 19.12.2026</a>'):
+            e=list(cards(src,doc,NOW))[0]
+        self.assertIn('19.12.2026',e.raw_date_text)

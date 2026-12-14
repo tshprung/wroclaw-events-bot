@@ -3,7 +3,6 @@ from pathlib import Path
 import os
 import subprocess
 import sys
-import time
 import sqlite3
 
 from dotenv import dotenv_values
@@ -51,6 +50,8 @@ def activate():
     if CRON not in crontab().splitlines():
         raise RuntimeError('Cron installation failed')
     print('Verified bot cron entry; requesting first scheduled run',flush=True)
+    from dotenv import set_key
+    set_key(".env","CHILD_FILTER_MODEL","gpt-6-luna",quote_mode="never")
     MARKER.touch()
 
 

@@ -182,6 +182,10 @@ def collect(conn, sources, now, days):
     hosts = {}
     for s in pending:
         hosts.setdefault(urlsplit(s.url).hostname, []).append(s)
+    # Rotate district pages in three groups to avoid bursts against one host.
+    for host in ('osiedle.wroc.pl','www.osiedle.wroc.pl'):
+        if len(hosts.get(host,[]))>12:
+            hosts[host]=hosts[host][(now.hour//2)%3::3]
     def group(group_sources):
         batch=[]
         for s in group_sources:
@@ -190,10 +194,11 @@ def collect(conn, sources, now, days):
                 break
         return batch
     rows = {}
-    errors = 0
+    errors = checked = 0
     with ThreadPoolExecutor(8) as pool:
         for batch in pool.map(group,hosts.values()):
             for src,events,error in batch:
+                checked += 1
                 n = upsert_source_health(conn,src.id,src.url,ok=not error,
                                          error_kind=error,sample_count=len(events))
                 if error:
@@ -204,5 +209,5 @@ def collect(conn, sources, now, days):
                 for ev in events:
                     rows.setdefault((ev.url,ev.start_at),ev)
     conn.commit()
-    print('FEEDS',len(pending),'errors',errors,'leads',len(rows),flush=True)
+    print('FEEDS',checked,'errors',errors,'leads',len(rows),flush=True)
     return list(rows.values())

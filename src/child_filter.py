@@ -50,6 +50,10 @@ _PLUS = re.compile(r"(?<![\w.,:])(\d{1,2})\s*\+(?!\w)", re.I)
 def _explicit_matches(text: str, prefs: FamilyPreferences) -> tuple[int, ...] | None:
     text = re.sub(r"\bod (\d+) do (\d+)(?= (?:lat|mies))", r"\1-\2", fold(text))
     ranges: list[tuple[float, float | None]] = []
+    if not re.search(r'\bod\s+\d', text):
+        upper = re.search(r'\bdo (?:lat (\d{1,2})|(\d{1,2}) lat)\b', text)
+        if upper:
+            ranges.append((0, int(upper[1] or upper[2])*12 - 1))
     for m in _RANGE.finditer(text):
         a, b = float(m[1].replace(",", ".")), float(m[2].replace(",", "."))
         factor = 1 if m[3].startswith(("mies", "month")) else 12
@@ -229,6 +233,9 @@ event_description is the reader-facing description: explain WHAT HAPPENS at the 
 including activities, format, theme and practical details explicitly supported by the page.
 Do not explain why it suits a 5-year-old or 20-month-old. Do not include comparisons between
 the children, suitability reasoning, "Suitable for", "Why", speculation, or invented facts.
+Leave prices, registration and availability out of the description. Those have dedicated fields.
+Do not infer ages from ages of performers or from school visits. Reject group-only bookings.
+For explicit upper bounds such as "do lat 2" return the exact phrase as explicit_age.
 Keep explicit age restrictions in the description when stated by the organiser (e.g. ages 3+).
 Use canonical Polish locality names (e.g. Wrocław for 'we Wrocławiu'). Return ONLY a JSON object.
 

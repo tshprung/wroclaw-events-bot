@@ -28,7 +28,7 @@ def detail(ev):
     page = _page_text(str(doc),8500)
     if len(page)<80:
         return ''
-    if ev.source_id=='mnwr':
+    if ev.source_id=='mnwr' and doc.title:
         page += '\n'+doc.title.get_text(' ',strip=True)+' '+(ev.raw_date_text or '')
     if ev.source_id.startswith('mbp_'):
         page += '\nCalendar row: '+ev.raw_date_text
@@ -44,12 +44,18 @@ def detail(ev):
         # The weekly CAL bulletin can announce closures before individual posts.
         if 'jagodno' in fold(ev.raw_date_text):
             index=BeautifulSoup(fetch('https://biblioteka.wroc.pl/filie/centrum-aktywnosci-lokalnej-jagodno/'),'html.parser')
+            verified=False
             for a in index.select('a[href*="/harmonogram-dzialan-"]')[:1]:
                 if urlsplit(a['href']).hostname=='biblioteka.wroc.pl':
                     bulletin = BeautifulSoup(fetch(a['href']),'html.parser')
                     for line in bulletin.select('li,p'):
-                        if fold(ev.title.split(' – ')[0]) in fold(line.text) and CLOSED.search(fold(line.text)):
-                            return ''
+                        title = fold(ev.title.split(' – ')[0]).replace('®','')
+                        if title in fold(line.text):
+                            if CLOSED.search(fold(line.text)) or 'rezerwow' in fold(line.text):
+                                return ''
+                            verified=True
+            if not verified and not re.search('sa wolne miejsca|dostepne miejsca|pozostalo [1-9]',fold(page)):
+                return ''
     return page
 
 

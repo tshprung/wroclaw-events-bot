@@ -10,5 +10,4 @@ else
         *) exit 0 ;;
     esac
 fi
-export CHILD_FILTER_MODEL=gpt-6-luna
 exec .venv/bin/python -u -m src.main --scheduled
