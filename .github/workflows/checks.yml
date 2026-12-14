@@ -24,21 +24,17 @@ jobs:
             git rev-parse --short HEAD
             systemctl is-active cron
             .venv/bin/python - <<'PY'
-            from dotenv import dotenv_values
+            from src.discovery import fetch,read_feed
             from src.main import _load_all_sources
-            from src.storage import get_auto_disabled_source_ids, get_source_backoff_ids
-            from src.delivery import shortlist
             from datetime import datetime
             from zoneinfo import ZoneInfo
-            import sqlite3
-            import os
-            env=dotenv_values('.env')
-            db=sqlite3.connect('file:'+env.get('DB_PATH','./data/events.db')+'?mode=ro',uri=True)
-            print('Latest failures',db.execute("SELECT source_id,last_error_kind,last_fail_at FROM source_health WHERE last_fail_at>coalesce(last_ok_at,'') ORDER BY last_fail_at DESC LIMIT 4").fetchall())
-            ids={s.id for s in _load_all_sources() if s.enabled and s.kind!='facebook_event_search'}
-            print('disabled',sorted(ids & set(get_auto_disabled_source_ids(db))))
-            print('backoff',sorted(ids & set(get_source_backoff_ids(db))))
-            print('live model',env.get('CHILD_FILTER_MODEL'))
-            print('journal',db.execute("SELECT day,state,message_id IS NOT NULL FROM recommendations").fetchall()[-1])
-            print('day guard',len(shortlist(db,[None],datetime.now(ZoneInfo('Europe/Warsaw')))))
+            from bs4 import BeautifulSoup
+            for src in _load_all_sources():
+                if src.id in ('mbp_132','osiedle_wroc_gajowice','osiedle_wroc_jagodno','osiedle_wroc_brochow'):
+                    try:
+                        doc=BeautifulSoup(fetch(src.url),'html.parser')
+                        print('Checked',src.id,doc.title.text.strip()[:55],len(doc.select('a[href]')))
+                        if src.id!='mbp_132':
+                            print('Links',[(a.get('href','')[:90],a.text.strip()[:55]) for a in doc.select('h2 a,h3 a')][:4])
+                    except Exception as exc: print('Unavailable',src.id,type(exc).__name__)
             PY
