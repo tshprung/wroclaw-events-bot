@@ -157,3 +157,9 @@ If `ADMIN_TELEGRAM_ID` is set, repeated failures (e.g. consecutive blocks) can t
 - `POST_MODE=immediate`: posts each newly discovered event (up to `MAX_POSTS_PER_RUN`).
 - `POST_MODE=digest`: posts one message per run containing up to `MAX_POSTS_PER_RUN` new events.
 
+
+## Quiet family shortlist pilot
+
+Run `python -m src.main --shadow` from the repository root using the existing API credential. This intentionally forces dry run after loading `.env`, never creates a Telegram client, and stores its own lock, cache, health data and shown history in `~/.wroclaw-events-shadow/`. It still fetches public event sources and makes model API calls. Do not mix the pilot with production cron. An existing `CHILD_FILTER_MODEL` override takes precedence; set it explicitly to `gpt-6.1-terra` for the pilot if the host still has an old value.
+
+Shortlist mode prioritizes verified fit for both children and organizer pages, prefers weekends, requires confirmed daytime starts, and limits output to two new picks per run. Existing cross-listing dedupe still applies; repeated same-title/same-venue series are muted for 14 days. The pilot does not yet verify seat availability or reopen a muted series based on availability. Leave ordinary production unchanged until results are reviewed; a separate `POST_MODE=shortlist` opt-in is available after review.
