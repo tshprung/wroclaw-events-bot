@@ -1,32 +1,59 @@
-"""Small reproducible offline-labelled benchmark on publicly documented programmes."""
-import os
-from time import monotonic
-from dotenv import dotenv_values
-from .models import Event
-from .family import load_family_preferences
-from .child_filter import extract, _validate_decision, _fetch_event_context
+"""Read-only, same-day discovery comparison; no API key or Telegram."""
+import re
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 import requests
+from bs4 import BeautifulSoup
+from rapidfuzz import fuzz
+from .family import fold
+from .main import _load_sources, _krajownik_day_query_url
+from .sources.parsers import parser_for_kind
 
-def benchmark():
-    prefs = load_family_preferences()
-    os.environ["OPENAI_API_KEY"] = dotenv_values("/opt/wroclaw-events-bot/.env")["OPENAI_API_KEY"]
-    cases = [
-      ('Klub Rodzica','https://kulturalnie.wroclaw.pl/wydarzenia/klub-rodzica-19/',(20,)),
-      ('Bulwarowe czytanki | 11.12 i 18.12','https://biblioteka.wroc.pl/bulwarowe-czytanki-11-12-i-18-12/',(60,)),
-      ('Świąteczny pająk','https://mnwr.pl/swiateczny-pajak-2/',()),
-    ]
-    for title,url,expected in cases:
-        ev=Event("test",title,None,None,url)
-        page=_fetch_event_context(requests.Session(),ev,True)
-        print('CASE',title,len(page),expected)
-        if len(page)<180: continue
-        for model in ('gpt-6-luna','gpt-6.1-terra','gpt-5-mini'):
-            os.environ["CHILD_FILTER_MODEL"]=model
-            t=monotonic()
-            data=extract(ev,page,prefs,'2026-12-14')
-            if data:
-                dec=_validate_decision(data,ev,page,prefs)
-                actual=dec.suitable_ages_months if dec.relevant else ()
-                print('BENCH',model,round(monotonic()-t,2),actual==expected,actual, *[data.get(k) for k in ('title','day','day_quote','start','venue','status')])
-            else: print('ERROR',model)
-if __name__=="__main__": benchmark()
+
+def get(url):
+    res = requests.get(url, timeout=(5, 12), headers={'User-Agent':'WroclawEventsBot/1.0'})
+    res.raise_for_status()
+    return res.content.decode('utf-8', 'replace')
+
+
+def old(s):
+    url = s.url
+    if s.kind == 'krajownik_wroclaw_wydarzenia':
+        url = _krajownik_day_query_url(city_slug='wroclaw',day_iso=datetime.now(ZoneInfo('Europe/Warsaw')).date().isoformat())
+    try:
+        return parser_for_kind(s.kind)(s, get(url))
+    except Exception as exc:
+        print('UNAVAILABLE', s.id, type(exc).__name__)
+        return []
+
+
+def baseline():
+    sources = _load_sources('config/sources_phase1.yaml') + _load_sources('config/sources_osiedla.yaml')
+    sources = [s for s in sources if s.enabled and s.kind != 'facebook_event_search']
+    with ThreadPoolExecutor(5) as pool:
+        rows = [e for batch in pool.map(old, sources) for e in batch]
+    print('BASE first pages', len(sources),len(rows),len(set(e.url for e in rows)),
+          'timed',sum(bool(e.start_at) for e in rows))
+    return rows
+
+def compare():
+    from .discovery import read_feed
+    now = datetime.now(ZoneInfo('Europe/Warsaw'))
+    with ThreadPoolExecutor(5) as pool:
+        job = pool.submit(baseline)
+        feeds = _load_sources('config/sources_family.yaml')
+        batches = list(pool.map(lambda s: read_feed(s,now,10),feeds))
+        old_events = job.result()
+    for src,(events,error) in zip(feeds,batches):
+        print('FEED',src.id,len(events),error)
+        for ev in events[:22]:
+            title = fold(ev.title.split('|')[0])
+            hit = max(old_events,key=lambda o:fuzz.token_set_ratio(title,fold(o.title)),default=None)
+            match = next((o for o in old_events if o.url == ev.url),None)
+            if not match and hit and fuzz.token_set_ratio(title,fold(hit.title))>=88:
+                match = hit
+            print('LEAD',src.id,ev.title[:65],str(ev.start_at)[:16], 'OLD '+match.source_id if match else 'NEW',ev.url[:120])
+if __name__=='__main__': compare()

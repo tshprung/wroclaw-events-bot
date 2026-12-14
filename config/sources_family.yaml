@@ -1,0 +1,50 @@
+version: 1
+sources:
+  - id: mbp_calendar
+    kind: organiser
+    url: https://biblioteka.wroc.pl/wydarzenia/
+  - id: mbp_multi
+    kind: organiser
+    url: https://biblioteka.wroc.pl/wydarzenia/?branch=255
+  - id: wtl_sales
+    kind: organiser
+    url: https://bilety.teatrlalek.wroclaw.pl/rezerwacja/termin.html
+  - id: culture
+    kind: organiser
+    url: https://strefakultury.pl/event/?date_from=&date_to=&event_type%5B%5D=dla-dzieci
+  - id: fama
+    kind: organiser
+    url: https://fama.wroc.pl/wydarzenia/
+  - id: mnwr
+    kind: organiser
+    url: https://mnwr.pl/category/edukacja/aktualnosci-edukacyjne/
+  - id: agora
+    kind: organiser
+    url: https://ckagora.pl/
+  - id: formaty
+    kind: organiser
+    url: https://wkformaty.pl/
+  - id: odra
+    kind: organiser
+    url: https://odracentrum.org/
+  - id: mdk
+    kind: organiser
+    url: https://mdk-krzyki.pl/
+  - id: nfm_family
+    kind: organiser
+    url: https://www.nfm.wroclaw.pl/repertuar
+  - id: wroclavia
+    kind: organiser
+    url: https://www.westfield.com/pl/poland/wroclavia/wydarzenia
+  - id: go_kids
+    kind: wroclaw_go
+    url: https://www.wroclaw.pl/go/wydarzenia/dla-dzieci
+  - id: go_workshops
+    kind: wroclaw_go
+    url: https://www.wroclaw.pl/go/wydarzenia/zajecia-dla-dzieci
+  - id: kids
+    kind: organiser
+    url: https://kulturalnie.wroclaw.pl/wydarzenia/dzieci/
+  - id: simply
+    kind: organiser
+    url: https://simplygo.pl/wydarzenia/wroclaw/dla-dzieci
