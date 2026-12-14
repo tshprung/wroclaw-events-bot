@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import pathlib
 import sqlite3
+import sys
 import time
 import uuid
 from datetime import datetime, time as dt_time, timedelta, timezone
@@ -29,6 +31,7 @@ from .dedupe import (
 )
 from .exclusions import filter_out_excluded_events
 from .child_filter import ChildDecision, classify_event
+from .family import fold, load_family_preferences
 from .health import should_admin_alert
 from .models import Event, Source
 from .event_identity import normalize_event
@@ -272,7 +275,13 @@ def _format_family_event(ev: Event, now_local: datetime, decision: ChildDecision
         when = datetime.combine(resolved.day, resolved.tm).strftime("%d.%m.%Y %H:%M")
     if resolved is None or resolved.tm is None:
         when = f"{when + ' · ' if when else ''}Start time unconfirmed; check event page"
-    return format_event_message(ev.title, when, ev.venue, ev.url, suitability=decision.summary())
+    ages = set(decision.suitable_ages_months)
+    children = load_family_preferences().ages_months
+    fit = "Both children" if len(ages) >= 2 else (
+        "Preschooler" if children and max(children) in ages else "Toddler"
+    )
+    return format_event_message(ev.title, when, ev.venue, ev.url,
+                                suitability=f"{fit} · {decision.summary()}")
 
 
 def _maybe_send_upcoming_digest(
@@ -386,6 +395,48 @@ def _maybe_send_upcoming_digest(
     conn.commit()
 
 
+_ORGANIZER_SOURCES = {"biblioteka_wroclaw", "teatr_lalek_wroclaw", "zamek_wydarzenia", "zajezdnia"}
+
+
+def _series_key(ev: Event) -> str:
+    # Ignore calendar dates and age-badge punctuation, but retain venue to avoid
+    # conflating similarly titled independent events.
+    import re
+    title = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b", " ", fold(ev.title))
+    title = " ".join(re.findall(r"\w+", title))
+    venue = " ".join(re.findall(r"\w+", fold(ev.venue or "")))
+    return "family_shortlist:" + hashlib.sha256(f"{title}|{venue}".encode()).hexdigest()
+
+
+def _pick_shortlist(queue, decisions, now_local, conn):
+    candidates = []
+    for item in queue:
+        when, _, ev, _ = item
+        resolved = resolve_when(ev, now_local)
+        if when is None or resolved is None or resolved.tm is None:
+            continue
+        if not dt_time(6, 0) <= resolved.tm <= dt_time(17, 30) or when <= now_local:
+            continue
+        key = _series_key(ev)
+        previous = get_bot_meta_value(conn, key)
+        if previous and previous >= (now_local.date() - timedelta(days=14)).isoformat():
+            continue
+        decision = decisions[fingerprint(ev)]
+        candidates.append((
+            (-len(decision.suitable_ages_months), ev.source_id not in _ORGANIZER_SOURCES,
+             when.weekday() < 5, when, -decision.confidence), item, key
+        ))
+    picks, seen = [], set()
+    for _, item, key in sorted(candidates, key=lambda x: x[0]):
+        if key in seen:
+            continue
+        seen.add(key)
+        picks.append(item)
+        if len(picks) == 2:
+            break
+    return picks
+
+
 def main() -> int:
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -400,6 +451,16 @@ def main() -> int:
         if "DRY_RUN" in file_vals and file_vals["DRY_RUN"] is not None:
             os.environ["DRY_RUN"] = str(file_vals["DRY_RUN"]).strip()
 
+    shadow = "--shadow" in sys.argv[1:]
+    shadow_dir = None
+    if shadow:
+        # Never honor the production DB or Telegram settings in shadow mode.
+        shadow_dir = pathlib.Path.home() / ".wroclaw-events-shadow"
+        shadow_dir.mkdir(mode=0o700, exist_ok=True)
+        os.environ["DB_PATH"] = str(shadow_dir / "events.sqlite3")
+        os.environ["DRY_RUN"] = "1"
+        os.environ["POST_MODE"] = "shortlist"
+
     settings = load_settings()
     log.info("DRY_RUN effective=%r dry_run=%s", os.environ.get("DRY_RUN"), settings.dry_run)
 
@@ -409,7 +470,7 @@ def main() -> int:
         log.info("Outside allowed hours (%s). Exiting.", now_local.isoformat())
         return 0
 
-    lock = _SingleInstanceLock("./data/run.lock")
+    lock = _SingleInstanceLock(str(shadow_dir / "run.lock") if shadow_dir else "./data/run.lock")
     if not lock.acquire():
         log.warning("Another run is already in progress (lock exists). Exiting.")
         return 0
@@ -437,6 +498,9 @@ def main() -> int:
         )
     sources = [s for s in _load_all_sources() if s.enabled and s.id not in skipped_ids]
 
+    # Organizer entries win existing same-occurrence matching when available.
+    sources.sort(key=lambda source: source.id not in _ORGANIZER_SOURCES)
+
     telegram: TelegramClient | None = None
     if not settings.dry_run:
         if not settings.telegram_bot_token or not settings.telegram_channel_id:
@@ -453,6 +517,7 @@ def main() -> int:
     # Queue new events and post after sorting (avoid per-source ordering bias).
     # Each entry: (resolved_dt_or_none, msg, Event, verify_ssl)
     post_queue: list[tuple[datetime | None, str, Event, bool]] = []
+    shortlist_decisions: dict[str, ChildDecision] = {}
     window_days, window_include_undated = load_window_options()
     log.info(
         "Event window: days=%d include_undated=%s TIMEZONE=%s (set via EVENT_WINDOW_* / TIMEZONE)",
@@ -695,6 +760,7 @@ def main() -> int:
                                 # Whole-day resolution: order by start-of-day.
                                 when_dt = datetime.combine(r.day, dt_time.min, tzinfo=now_local.tzinfo)
                         post_queue.append((when_dt, msg, ev, bool(src.verify_ssl)))
+                        shortlist_decisions[fp] = child_decision
 
                 source_seconds = time.perf_counter() - source_started
                 log.info(
@@ -747,14 +813,14 @@ def main() -> int:
         if post_queue:
             post_queue.sort(key=_queue_sort_key)
 
-        _maybe_send_upcoming_digest(
-            conn=conn,
-            now_local=now_local,
-            window_days=window_days,
-            settings=settings,
-            telegram=telegram,
-            sources=sources,
-        )
+        if post_mode == "shortlist":
+            post_queue = _pick_shortlist(post_queue, shortlist_decisions, now_local, conn)
+            max_posts = 2
+        else:
+            _maybe_send_upcoming_digest(
+                conn=conn, now_local=now_local, window_days=window_days,
+                settings=settings, telegram=telegram, sources=sources,
+            )
 
         if post_mode == "digest" and post_queue:
             sliced = post_queue[:max_posts]
@@ -775,7 +841,10 @@ def main() -> int:
         if post_mode != "digest" and post_queue:
             for _dtv, msg, ev, vssl in post_queue[:max_posts]:
                 if settings.dry_run:
-                    log.info("[DRY_RUN] New: %s", _short(msg, 220))
+                    log.info("[DRY_RUN] New: %s", _short(msg, 750))
+                    if shadow:
+                        set_bot_meta_value(conn, _series_key(ev), now_local.date().isoformat())
+                        conn.commit()
                     continue
                 # Safety: never post events that already started.
                 # (Some sources embed the date/time in titles; if parsing fails anywhere, this is the last gate.)
@@ -807,6 +876,9 @@ def main() -> int:
                     else:
                         telegram.send_message(settings.telegram_channel_id, msg)
                     posts_sent += 1
+                    if post_mode == "shortlist":
+                        set_bot_meta_value(conn, _series_key(ev), now_local.date().isoformat())
+                        conn.commit()
                 except RuntimeError as e:
                     log.error(
                         "Telegram channel post failed (events are still saved): %s",
