@@ -1,12 +1,9 @@
 """Read-only, same-day discovery comparison; no API key or Telegram."""
 import re
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from urllib.parse import urlsplit
 import requests
-from bs4 import BeautifulSoup
 from rapidfuzz import fuzz
 from .family import fold
 from .main import _load_sources, _krajownik_day_query_url
@@ -47,6 +44,11 @@ def compare():
         feeds = _load_sources('config/sources_family.yaml')
         batches = list(pool.map(lambda s: read_feed(s,now,10),feeds))
         old_events = job.result()
+    # Search all legacy titles and paths, including slugs even if the old title is generic.
+    corpus=[(e.source_id,fold(e.title+' '+e.url).replace('-', ' ')) for e in old_events]
+    for query in ('pan niebieski','jednonogi','calineczka','spotkanie przy hustawkach',
+                  'bajeczki z walizeczki','sensoplastyka','maly picasso','suzuki','mala szkutnia'):
+        print('LEGACY',query,sorted({src for src,t in corpus if query in t}))
     for src,(events,error) in zip(feeds,batches):
         print('FEED',src.id,len(events),error)
         for ev in events[:22]:
