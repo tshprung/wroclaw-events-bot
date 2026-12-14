@@ -10,13 +10,16 @@ def inspect(pair):
         r = requests.get(url, timeout=12,headers={'User-Agent':'WroclawEventsBot/1.0'})
         body = BeautifulSoup(r.content,'html.parser')
         for tag in body.select('nav,header,footer,script,style'): tag.decompose()
-        links = {}
-        for a in body.select('a[href]'):
-            title = ' '.join(a.stripped_strings)
-            if len(title)>5: links[a['href']] = title[:85]
-        return key, (r.status_code, r.url,len(links),[(v,k[:115]) for k,v in links.items() if len(k)>10][:24])
+        print("PAGE",key,r.status_code,r.url,' '.join(body.stripped_strings)[:1700])
+        if key in ['mbp','wtl','fama','nfm','meet','multi','mag','forms','fest','dbp','tickets']:
+            links = [(a['href'][:105],' '.join(a.stripped_strings)[:55]) for a in body.select('a[href]') if re.search('rodzi|dziec|czytank|przygoda|warsztat|festiwal|wydarzen|maluch|klub-|koncerty|bilet|multicentr',str(a).lower())]
+            print('LINKS',key,links[:17])
+        for a in body.select('tr,article'):
+            t=' '.join(a.stripped_strings)
+            if (key=='mbp' and 'dzieci' in t.lower()) or key=='wtl':
+                print('ROW', key,str(a)[:1200].replace('\n',' '));break
+        return key, 'OK'
     except Exception as e: return key, type(e).__name__
-
 with ThreadPoolExecutor(5) as pool:
-    for key, row in pool.map(inspect, [["culture","https://strefakultury.pl/event/?date_from=&date_to=&event_type%5B%5D=dla-dzieci"],["fama","https://fama.wroc.pl/kalendarz/"],["mnwr","https://mnwr.pl/category/edukacja/aktualnosci-edukacyjne/"],["club","https://biblioteka.wroc.pl/projekty/klub-rodzica/"],["kids","https://kulturalnie.wroclaw.pl/wydarzenia/dzieci/"],["creator","https://centrumtworczosci.pl/"],["mag","https://www.magnoliapark.pl/pl-PL/aktualnosci"],["science","https://www.festiwal.wroc.pl/events/"],["go_kids","https://www.wroclaw.pl/go/wydarzenia/dla-dzieci"],["go_workshops","https://www.wroclaw.pl/go/wydarzenia/zajecia-dla-dzieci"],["agora","https://www.ckagora.pl/"],["formaty","https://klubformaty.pl/"],["nfm_kids","https://www.nfm.wroclaw.pl/repertuar"],["mdk","https://mdk-krzyki.pl/"],["dbp","https://www.dbp.wroc.pl/"],["odra","https://odracentrum.org/"],["tickets","https://www.kupbilecik.pl/imprezy/Wrocław/dla-dzieci/"],["lalek","https://www.teatrlalek.wroclaw.pl/pl/repertuar-bilety-2"],["mbp","https://biblioteka.wroc.pl/wydarzenia/"],["bakara","https://bakara.pl/"],["simply","https://simplygo.pl/wydarzenia/wroclaw/dla-dzieci"],["map","https://meetmap.pl/wydarzenia/wroclaw/dla-dzieci-i-rodzin"]]):
+    for key, row in pool.map(inspect, [["mbp","https://biblioteka.wroc.pl/wydarzenia/"],["club","https://kulturalnie.wroclaw.pl/wydarzenia/klub-rodzica-19/"],["read","https://biblioteka.wroc.pl/bulwarowe-czytanki-11-12-i-18-12/"],["wtl","https://bilety.teatrlalek.wroclaw.pl/rezerwacja/termin.html"],["fama","https://fama.wroc.pl/"],["strefa","https://strefakultury.pl/event/firlej-dzieciom-dziadek/"],["multi","https://biblioteka.wroc.pl/filie/multicentrum/"],["nfm","https://www.nfm.wroclaw.pl/repertuar"],["mag","https://www.magnoliapark.pl/pl-PL/aktualnosci"],["dbp","https://www.wbp.wroc.pl/"],["forms","https://wkformaty.pl/"],["fest","https://www.festiwal.wroc.pl/"],["mall","https://www.wroclavia.pl/aktualnosci"],["tickets","https://www.kupbilecik.pl/miasto/Wrocław/"],["meet","https://meetmap.pl/wydarzenia/wroclaw/dla-dzieci-i-rodzin"]]):
         print('CHECK',key,row)
