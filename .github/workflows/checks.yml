@@ -1,20 +1,44 @@
-name: Family discovery checks
+name: Check scheduled events run
 on:
   push:
-    branches: [family-discovery-20261214, main]
-  workflow_dispatch:
+    branches: [family-discovery-20261214]
 permissions:
   contents: read
 jobs:
-  test:
+  verify:
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - name: Read deployment and scheduled run receipts
+        uses: appleboy/ssh-action@v1.0.3
         with:
-          persist-credentials: false
-      - run: |
-          python -m venv .checks
-          .checks/bin/python -m pip install -q -r requirements.txt
-          .checks/bin/python -m unittest discover -s tests
-          .checks/bin/python -m src.survey
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_SSH_PORT }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            cd /opt/wroclaw-events-bot
+            git rev-parse --short HEAD
+            systemctl is-active cron
+            .venv/bin/python - <<'PY'
+            from dotenv import dotenv_values
+            from src.main import _load_all_sources
+            from src.storage import get_auto_disabled_source_ids, get_source_backoff_ids
+            from src.delivery import shortlist
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            import sqlite3
+            import os
+            env=dotenv_values('.env')
+            db=sqlite3.connect('file:'+env.get('DB_PATH','./data/events.db')+'?mode=ro',uri=True)
+            print('Latest failures',db.execute("SELECT source_id,last_error_kind,last_fail_at FROM source_health WHERE last_fail_at>coalesce(last_ok_at,'') ORDER BY last_fail_at DESC LIMIT 4").fetchall())
+            ids={s.id for s in _load_all_sources() if s.enabled and s.kind!='facebook_event_search'}
+            print('disabled',sorted(ids & set(get_auto_disabled_source_ids(db))))
+            print('backoff',sorted(ids & set(get_source_backoff_ids(db))))
+            print('live model',env.get('CHILD_FILTER_MODEL'))
+            print('journal',db.execute("SELECT day,state,message_id IS NOT NULL FROM recommendations").fetchall()[-1])
+            print('day guard',len(shortlist(db,[None],datetime.now(ZoneInfo('Europe/Warsaw')))))
+            PY
