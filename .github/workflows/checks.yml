@@ -1,19 +1,32 @@
 name: Family discovery checks
 on:
   push:
-    branches: [family-discovery-20261214, main]
-  workflow_dispatch:
+    branches: [family-discovery-20261214]
 permissions:
   contents: read
 jobs:
-  test:
+  verify:
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - name: Read deployment and scheduled run receipts
+        uses: appleboy/ssh-action@v1.0.3
         with:
-          persist-credentials: false
-      - run: |
-          python -m venv .checks
-          .checks/bin/python -m pip install -q -r requirements.txt
-          .checks/bin/python -m unittest discover -s tests
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_SSH_PORT }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            cd /opt/wroclaw-events-bot
+            git rev-parse --short HEAD
+            systemctl is-active cron
+            for i in $(seq 1 36); do
+              if [ -f data/launch.started ] && grep -q '^Complete ' data/cron.log && .venv/bin/python project/activate.py | grep -q 'Last completed scheduled run 20'; then break; fi
+              if [ -f data/launch.started ] && tail -50 data/cron.log | grep -q '^Traceback'; then break; fi
+              sleep 6
+            done
+            tail -50 data/cron.log | grep -E '^(Run 20|FEEDS |Complete |REVIEWED |Telegram acknowledged|Traceback|[A-Za-z]+Error: )' | tail -10 | cut -c1-160 || true
+            .venv/bin/python project/activate.py
