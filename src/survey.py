@@ -1,22 +1,15 @@
+from .discovery import read_feed
 from .main import _load_sources
-from .review import review
-from .storage import connect
-from .discovery import collect
-from .evidence import render
-from dotenv import dotenv_values
+from .review import detail
 from datetime import datetime
 from zoneinfo import ZoneInfo
-import os
-os.environ['OPENAI_API_KEY']=dotenv_values('/opt/wroclaw-events-bot/.env')['OPENAI_API_KEY']
-now=datetime.now(ZoneInfo("Europe/Warsaw"))
-from .delivery import shortlist
-from .review import detail
-from .family import fold
-conn=connect(':memory:')
-sources=_load_sources('config/sources_family.yaml')+_load_sources('config/sources_phase1.yaml')
-rows=collect(conn,sources,now,10)
-for ev in rows:
-    if 'pan-niebieski' in ev.url:
-        print('DATE',ev.title,detail(ev)[-510:])
-for item in shortlist(conn,review(conn,rows,now,10,90,limit=16,verbose=True),now):
-    print('MATCH',item.score,render(item))
+from concurrent.futures import ThreadPoolExecutor
+sources=_load_sources('config/sources_family.yaml')
+now=datetime.now(ZoneInfo('Europe/Warsaw'))
+with ThreadPoolExecutor(5) as pool:
+    for s,(events,err) in zip(sources,pool.map(lambda s:read_feed(s,now,10),sources)):
+        print('AUDIT',s.id,len(events),err,[e.title[:55] for e in events[:3]])
+        for e in events:
+            if 'pan-niebieski' in e.url or 'picasso' in e.url or 'sensoplastyka' in e.url:
+                try: print('VERIFY',e.title[:60], detail(e)[-460:])
+                except Exception as exc: print(type(exc).__name__)

@@ -63,3 +63,12 @@ sources:
   - id: mbp_1804
     kind: organiser
     url: https://biblioteka.wroc.pl/wydarzenia/?branch=1804
+  - id: go_cal
+    kind: wroclaw_go
+    url: https://www.wroclaw.pl/go/wydarzenia/wydarzenia-z-cal-i
+  - id: uwr_geology
+    kind: organiser
+    url: https://muzeum-geologiczne.uwr.edu.pl/
+  - id: dfn
+    kind: organiser
+    url: https://www.festiwal.wroc.pl/wydarzenia/

@@ -28,6 +28,8 @@ JUNK = re.compile(r'cookie|ciastecz|prywatnos|polityka-|regulamin|ustawienia|zal
 CLOSED = re.compile(r'\b(?:brak (?:wolnych )?(?:miejsc|biletow)|wyprzedan\w*|odwolane?|odwolany|'
                     r'zapisy (?:sa )?(?:zamkniete|zakonczone)|sold out|cancelled|lista rezerwowa zamknieta)\b')
 PATHS = {
+    'dfn': r'/events/[^/]+/',
+    'uwr_geology': r'/(?:20\d\d/\d\d/\d\d/)?[\w-]+/',
     'kids': r'/wydarzenia/(?!dzieci/)[^/]+/',
     'culture': r'/event/[^/]+/',
     'simply': r'/wydarzenia/wroclaw/[^/]+/wydarzenie/[^/]+',
@@ -37,7 +39,7 @@ PATHS = {
     'mdk': r'/20\d\d/\d\d/\d\d/[^/]+/',
 }
 DIRECT = {'wtl_sales','mbp_calendar','mbp_multi','culture','fama','mnwr','agora','formaty',
-          'odra','mdk','nfm_family','wroclavia','zoo_wroclaw','hydropolis','zamek_wydarzenia'}
+          'uwr_geology','dfn','odra','mdk','nfm_family','wroclavia','zoo_wroclaw','hydropolis','zamek_wydarzenia'}
 FOCUSED = {'wtl_sales','mbp_calendar','mbp_multi','culture','kids','simply','go_kids','go_workshops'}
 
 
@@ -53,12 +55,12 @@ def useful(ev):
             or re.fullmatch(r'(?:dla dzieci|wydarzenia|kalendarz|repertuar|aktualnosci|warsztaty|'
                             r'wszystkie wydarzenia|zajecia dla dzieci|zobacz wiecej|kup bilet)',label)):
         return False
-    return ev.source_id in FOCUSED or ev.source_id=='mnwr' or bool(SIGNAL.search(label + ' ' + url.path.lower()))
+    return ev.source_id in FOCUSED or ev.source_id in ('mnwr','fama') or bool(SIGNAL.search(label + ' ' + url.path.lower()))
 
 
 def cards(src, html, now):
     doc = BeautifulSoup(html, 'html.parser')
-    for tag in doc.select('header,footer,nav,script,style,aside,.sliced-text'):
+    for tag in doc.select('body > header,footer,nav,script,style,aside,.sliced-text'):
         tag.decompose()
     if src.id=='mnwr':
         catalogue = BeautifulSoup(fetch('https://mnwr.pl/category/filtry/warsztaty/'),'html.parser')
@@ -101,7 +103,7 @@ def cards(src, html, now):
             yield Event(src.id, clean(a), None, clean(cells[-2]), url, raw_date_text=clean(row))
         return
     seen = set()
-    for a in doc.select('a[href]'):
+    for a in doc.select('article h2 a[href]' if src.id=='fama' else 'a[href]'):
         url = urljoin(src.url, a['href']).split('#')[0]
         u = urlsplit(url)
         if (u.hostname != urlsplit(src.url).hostname or u.scheme != 'https' or url in seen
@@ -110,6 +112,9 @@ def cards(src, html, now):
         name = clean(a)[:180]
         if src.id=='nfm_family' and not SIGNAL.search(fold(name)):
             continue
+        if src.id=='fama' and a.find_parent('article'):
+            if not SIGNAL.search(fold(clean(a.find_parent('article')))):
+                continue
         if len(name) < 4 or fold(name).startswith(('szczegoly','wiecej','zobacz wiecej','czytaj dalej')):
             name = u.path.strip('/').split('/')[-1].replace('-', ' ')
         if src.id=='kids' and 'klub-rodzica-' in url:
@@ -170,6 +175,8 @@ def collect(conn, sources, now, days):
             continue
         if src.id in ('biblioteka_wroclaw','teatr_lalek_wroclaw','wroclaw_go_dla_dzieci'):
             continue  # replaced by branch, sales and corrected kids calendars
+        if src.id=='dfn' and now.month not in (7,8,9,10):
+            continue
         pending.append(src)
     # Keep one worker per host, even for sites with many district pages.
     hosts = {}
