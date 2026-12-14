@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter, defaultdict, deque
 from datetime import timedelta
 from time import time
@@ -27,11 +28,23 @@ def detail(ev):
     page = _page_text(str(doc),8500)
     if len(page)<80:
         return ''
+    if ev.source_id=='mnwr':
+        page += '\n'+doc.title.get_text(' ',strip=True)+' '+(ev.raw_date_text or '')
     if ev.source_id.startswith('mbp_'):
         page += '\nCalendar row: '+ev.raw_date_text
+        link=doc.select_one('a[href^="https://www.kupbilecik.pl/pl/event/"]')
+        if link:
+            try:
+                sale=_page_text(fetch(link['href']))
+                # Use sales only as a veto. Ignore postage costs and unrelated shows.
+                if re.search(r'brak (?:wolnych )?biletow|wszystkie bilety (?:zostaly )?wyprzedane|sprzedaz zakonczona',fold(sale[:2200])):
+                    return ''
+            except Exception:
+                pass
         # The weekly CAL bulletin can announce closures before individual posts.
         if 'jagodno' in fold(ev.raw_date_text):
-            for a in doc.select('a[href*="/harmonogram-dzialan-"]')[:1]:
+            index=BeautifulSoup(fetch('https://biblioteka.wroc.pl/filie/centrum-aktywnosci-lokalnej-jagodno/'),'html.parser')
+            for a in index.select('a[href*="/harmonogram-dzialan-"]')[:1]:
                 if urlsplit(a['href']).hostname=='biblioteka.wroc.pl':
                     bulletin = BeautifulSoup(fetch(a['href']),'html.parser')
                     for line in bulletin.select('li,p'):
@@ -60,6 +73,13 @@ def ordered(rows, now, days, prefs):
             continue
         buckets[e.source_id].append(e)
     keys=sorted(buckets,key=lambda s:(s not in DIRECT,s not in FOCUSED))
+    # Reserve the first slots for timed inventory and branch/education programmes.
+    for key in ('wtl_sales','mbp_calendar','mnwr'):
+        buckets[key]=deque(sorted(buckets[key],key=lambda e:(
+            not bool(re.search('dla malych dzieci|rodzinne warsztaty|dla dzieci w wieku [0-5]|dla najmlodszych', fold(e.raw_date_text or ''))),
+            not bool(re.search('warsztaty|spotkanie|bajeczki|spektakl|czytanki|sensoplastyka',fold(e.title))))))
+        for _ in range(min(5,len(buckets[key]))):
+            yield buckets[key].popleft()
     while any(buckets.values()):
         for key in keys:
             if buckets[key]:
@@ -73,37 +93,44 @@ def review(conn, rows, now, days, notice, limit=28, verbose=False):
     conn.commit()
     counts=Counter()
     picks=[]
-    for ev in ordered(rows,now,days,prefs):
-        # Skip recently rejected pages for a few hours. Positive decisions always
-        # require a fresh detail fetch, so changed inventory invalidates the cache.
-        prefix = json.dumps(['v3',model(),prefs.policy_version,ev.url,ev.raw_date_text,
-                             ev.title,ev.venue,str(ev.start_at),now.date().isoformat()])
-        k=hashlib.sha256(prefix.encode()).hexdigest()
-        if conn.execute('SELECT 1 FROM reviews WHERE key=?',(k,)).fetchone():
-            continue
-        if counts['fetched']>=85 or counts['failures']>=4:
-            break
-        counts['fetched']+=1
-        try:
-            page=detail(ev)
-        except Exception as exc:
-            counts['unreachable']+=1
-            if verbose: print('HTTP',ev.source_id,type(exc).__name__)
-            continue
-        if not page or CLOSED.search(fold(page)):
-            counts['empty_or_closed']+=1
-            if verbose: print('WITHHOLD',ev.title[:65])
-            continue
-        key=hashlib.sha256((prefix+page).encode()).hexdigest()
-        cached=conn.execute('SELECT data FROM reviews WHERE key=?',(key,)).fetchone()
-        if not cached and counts['calls']>=limit:
-            continue
-        if cached:
-            data=json.loads(cached[0])
-            counts['cached']+=1
-        else:
-            counts['calls']+=1
-            data=extract(ev,page,prefs,now.date().isoformat())
+    with ThreadPoolExecutor(4) as executor:
+        tasks=[]
+        for ev in ordered(rows,now,days,prefs):
+            # Skip recently rejected pages for a few hours. Positive decisions always
+            # require a fresh detail fetch, so changed inventory invalidates the cache.
+            prefix = json.dumps(['v3',model(),prefs.policy_version,ev.url,ev.raw_date_text,
+                                 ev.title,ev.venue,str(ev.start_at),now.date().isoformat()])
+            k=hashlib.sha256(prefix.encode()).hexdigest()
+            if conn.execute('SELECT 1 FROM reviews WHERE key=?',(k,)).fetchone():
+                continue
+            if counts['fetched']>=55 or counts['calls']>=limit:
+                break
+            counts['fetched']+=1
+            try:
+                page=detail(ev)
+            except Exception as exc:
+                counts['unreachable']+=1
+                if verbose: print('HTTP',ev.source_id,type(exc).__name__)
+                continue
+            if not page or CLOSED.search(fold(page)):
+                counts['empty_or_closed']+=1
+                if verbose: print('WITHHOLD',ev.title[:65])
+                continue
+            key=hashlib.sha256((prefix+page).encode()).hexdigest()
+            cached=conn.execute('SELECT data FROM reviews WHERE key=?',(key,)).fetchone()
+            if not cached and counts['calls']>=limit:
+                continue
+            if cached:
+                data=json.loads(cached[0])
+                counts['cached']+=1
+                tasks.append((ev,page,k,key,data,None))
+            else:
+                counts['calls']+=1
+                job=executor.submit(extract,ev,page,prefs,now.date().isoformat())
+                tasks.append((ev,page,k,key,None,job))
+    for ev,page,k,key,data,job in tasks:
+        if job:
+            data=job.result()
             if not data:
                 counts['failures']+=1
                 continue
@@ -112,7 +139,7 @@ def review(conn, rows, now, days, notice, limit=28, verbose=False):
         except (TypeError,ValueError,KeyError):
             counts['invalid']+=1
             continue
-        if not cached:
+        if job:
             conn.execute('INSERT OR REPLACE INTO reviews VALUES(?,?,?)',
                          (key,time()+86400,json.dumps(data)))
         if item:

@@ -48,3 +48,18 @@ sources:
   - id: simply
     kind: organiser
     url: https://simplygo.pl/wydarzenia/wroclaw/dla-dzieci
+  - id: mbp_100
+    kind: organiser
+    url: https://biblioteka.wroc.pl/wydarzenia/?branch=100
+  - id: mbp_132
+    kind: organiser
+    url: https://biblioteka.wroc.pl/wydarzenia/?branch=132
+  - id: mbp_138
+    kind: organiser
+    url: https://biblioteka.wroc.pl/wydarzenia/?branch=138
+  - id: mbp_152
+    kind: organiser
+    url: https://biblioteka.wroc.pl/wydarzenia/?branch=152
+  - id: mbp_1804
+    kind: organiser
+    url: https://biblioteka.wroc.pl/wydarzenia/?branch=1804

@@ -19,7 +19,7 @@ from .storage import (get_source_backoff_ids, get_auto_disabled_source_ids,
                       clear_source_backoff, set_source_backoff, upsert_source_health)
 
 SIGNAL = re.compile(r'dziec|maluch|malusz|rodzin|przedszkol|najnaj|niemowl|bajk|czytank|'
-                    r'rodzic|sensory|warsztat|eksperyment|laborator|piknik|festyn|animacj|'
+                    r'rodzic|sensory|warsztat|swietlic|eksperyment|laborator|piknik|festyn|animacj|'
                     r'swiatecz|teatrzyk|jarmark|mikolaj|sztukater|gordonk|dla malych|filharmonia malucha|'
                     r'porank|koncerty? dla|tato|bobas|family|kids|toddler|christmas|science|[0-5]\+')
 JUNK = re.compile(r'cookie|ciastecz|prywatnos|polityka-|regulamin|ustawienia|zaloguj|newsletter|'
@@ -33,8 +33,8 @@ PATHS = {
     'simply': r'/wydarzenia/wroclaw/[^/]+/wydarzenie/[^/]+',
     'formaty': r'/wydarzenia/[^/]+/',
     'nfm_family': r'/(?:pl/)?component/nfmcalendar/event/\d+',
-    'wroclavia': r'/pl/poland/wroclavia/aktualnosci-i-wydarzenia/[^/]+/\d+',
-    'mdk': r'/wydarzenia/[^/]+/?.*',
+    'wroclavia': r'/pl/poland/wroclavia/(?:aktualnosci-i-)?wydarzenia/[^/]+/\d+',
+    'mdk': r'/20\d\d/\d\d/\d\d/[^/]+/',
 }
 DIRECT = {'wtl_sales','mbp_calendar','mbp_multi','culture','fama','mnwr','agora','formaty',
           'odra','mdk','nfm_family','wroclavia','zoo_wroclaw','hydropolis','zamek_wydarzenia'}
@@ -53,13 +53,29 @@ def useful(ev):
             or re.fullmatch(r'(?:dla dzieci|wydarzenia|kalendarz|repertuar|aktualnosci|warsztaty|'
                             r'wszystkie wydarzenia|zajecia dla dzieci|zobacz wiecej|kup bilet)',label)):
         return False
-    return ev.source_id in FOCUSED or bool(SIGNAL.search(label + ' ' + url.path.lower()))
+    return ev.source_id in FOCUSED or ev.source_id=='mnwr' or bool(SIGNAL.search(label + ' ' + url.path.lower()))
 
 
 def cards(src, html, now):
     doc = BeautifulSoup(html, 'html.parser')
     for tag in doc.select('header,footer,nav,script,style,aside,.sliced-text'):
         tag.decompose()
+    if src.id=='mnwr':
+        catalogue = BeautifulSoup(fetch('https://mnwr.pl/category/filtry/warsztaty/'),'html.parser')
+        dates = {a['href']:clean(a) for a in catalogue.select('a[href]') if re.search(r'\d{2}\.\d{2}\.20\d\d',clean(a))}
+        for article in doc.select('article.education-news'):
+            link=article.select_one('a[href]')
+            if not link or not SIGNAL.search(fold(clean(article))):
+                continue
+            url=urljoin(src.url,link['href'])
+            title=clean(article.select_one('h2,h3')) or clean(link)
+            if len(title)<4:
+                title=clean(article.select_one('header'))[:150]
+            context=clean(article)[:480]+' '+dates.get(url,'')
+            if not re.search('dzieci|maluch|rodzin|przedszkol',fold(context)):
+                continue
+            yield Event(src.id,title,None,None,url,raw_date_text=context)
+        return
     if src.id == 'wtl_sales':
         for row in doc.select('.select-block'):
             name = clean(row.select_one('.select-block-title'))
@@ -92,6 +108,8 @@ def cards(src, html, now):
                 or not re.fullmatch(PATHS.get(src.id, r'/[\w]+(?:-[\w]+)+/?'), u.path)):
             continue
         name = clean(a)[:180]
+        if src.id=='nfm_family' and not SIGNAL.search(fold(name)):
+            continue
         if len(name) < 4 or fold(name).startswith(('szczegoly','wiecej','zobacz wiecej','czytaj dalej')):
             name = u.path.strip('/').split('/')[-1].replace('-', ' ')
         if src.id=='kids' and 'klub-rodzica-' in url:
@@ -158,7 +176,12 @@ def collect(conn, sources, now, days):
     for s in pending:
         hosts.setdefault(urlsplit(s.url).hostname, []).append(s)
     def group(group_sources):
-        return [(s,*read_feed(s,now,days)) for s in group_sources]
+        batch=[]
+        for s in group_sources:
+            batch.append((s,*read_feed(s,now,days)))
+            if len(batch)>=3 and all(row[2] for row in batch[-3:]):
+                break
+        return batch
     rows = {}
     errors = 0
     with ThreadPoolExecutor(8) as pool:
