@@ -175,3 +175,18 @@ class Rollout(TestCase):
         with patch('src.discovery.fetch',return_value='<a href="https://mnwr.pl/abc-123/">Pawilon 19.12.2026</a>'):
             e=list(cards(src,doc,NOW))[0]
         self.assertIn('19.12.2026',e.raw_date_text)
+
+    def test_district_articles_instead_of_menu(self):
+        src=Source('osiedle_wroc_gajowice','','https://osiedle.wroc.pl/index.php/gajowice','generic_links')
+        html='<a href="/wydarzenia/">Kalendarz</a><h2><a href="/index.php/gajowice/999-warsztaty">Warsztaty dla maluchów</a></h2>'
+        self.assertEqual([e.title for e in cards(src,html,NOW)],['Warsztaty dla maluchów'])
+
+    def test_retire_permanent_district_ban_keep_backoff(self):
+        from src.discovery import collect
+        src=Source('osiedle_wroc_brochow','','https://osiedle.wroc.pl/index.php/brochow','generic_links')
+        with connect(':memory:') as db, patch('src.discovery.get_auto_disabled_source_ids',return_value=[src.id]), \
+                patch('src.discovery.read_feed',return_value=([],None)) as read:
+            collect(db,[src],NOW,10)
+            with patch('src.discovery.get_source_backoff_ids',return_value=[src.id]):
+                collect(db,[src],NOW,10)
+            read.assert_called_once()

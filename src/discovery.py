@@ -62,6 +62,13 @@ def cards(src, html, now):
     doc = BeautifulSoup(html, 'html.parser')
     for tag in doc.select('body > header,footer,nav,script,style,aside,.sliced-text'):
         tag.decompose()
+    if src.id.startswith('osiedle_wroc_'):
+        for link in doc.select('h2 a[href],h3 a[href]'):
+            url=urljoin(src.url,link['href'])
+            path=urlsplit(url).path
+            if re.fullmatch(r'/index\.php/[\w-]+/\d+-[^/]+/?',path):
+                yield Event(src.id,clean(link),None,None,url)
+        return
     if src.id=='mnwr':
         catalogue = BeautifulSoup(fetch('https://mnwr.pl/category/filtry/warsztaty/'),'html.parser')
         dates = {a['href']:clean(a) for a in catalogue.select('a[href]') if re.search(r'\d{2}\.\d{2}\.20\d\d',clean(a))}
@@ -149,13 +156,16 @@ def read_feed(src, now, days):
     for url in urls:
         try:
             html = fetch(url)
-            events = (cards(replace(src,url=url), html, now) if src.kind == 'organiser'
+            events = (cards(replace(src,url=url), html, now) if src.kind == 'organiser' or src.id.startswith('osiedle_wroc_')
                       else parser_for_kind(src.kind)(src, html))
             before = len(out)
             for ev in events:
                 if urlsplit(ev.url).hostname != urlsplit(url).hostname:
                     continue
                 ev = normalize_event(ev)
+                if src.id.startswith('osiedle_wroc_') and re.search(r'\b20\d\d\b',ev.title):
+                    if not any(str(y) in ev.title for y in (now.year,(now+timedelta(days=days)).year)):
+                        continue
                 if useful(ev):
                     out[(ev.url,ev.start_at)] = ev
             if len(out)==before and src.kind=='wroclaw_go' and url!=src.url:
@@ -168,13 +178,19 @@ def read_feed(src, now, days):
 
 
 def collect(conn, sources, now, days):
-    skip = set(get_source_backoff_ids(conn)) | set(get_auto_disabled_source_ids(conn))
+    # Retire June's permanent district bans after the new article parser and TLS recheck.
+    # Respect configured switches and current temporary backoff on every host.
+    skip = set(get_source_backoff_ids(conn)) | {
+        s for s in get_auto_disabled_source_ids(conn) if not s.startswith('osiedle_wroc_')
+    }
     pending = []
     for src in sources:
         if not src.enabled or src.id in skip or src.kind in ('facebook_event_search','kino_nh'):
             continue
         if src.id in ('biblioteka_wroclaw','teatr_lalek_wroclaw','wroclaw_go_dla_dzieci'):
             continue  # replaced by branch, sales and corrected kids calendars
+        if src.id=='osiedle_wroc_pl':
+            continue  # directory only, each local council has its own source
         if src.id=='dfn' and now.month not in (7,8,9,10):
             continue
         pending.append(src)

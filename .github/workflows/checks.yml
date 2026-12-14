@@ -1,40 +1,19 @@
-name: Check scheduled events run
+name: Family discovery checks
 on:
   push:
-    branches: [family-discovery-20261214]
+    branches: [family-discovery-20261214, main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  verify:
-    if: github.actor == github.repository_owner
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Read deployment and scheduled run receipts
-        uses: appleboy/ssh-action@v1.0.3
+      - uses: actions/checkout@v6
         with:
-          host: ${{ secrets.VM_HOST }}
-          username: ${{ secrets.VM_USER }}
-          key: ${{ secrets.VM_SSH_KEY }}
-          port: ${{ secrets.VM_SSH_PORT }}
-          command_timeout: 8m
-          script: |
-            set -euo pipefail
-            cd /opt/wroclaw-events-bot
-            git rev-parse --short HEAD
-            systemctl is-active cron
-            .venv/bin/python - <<'PY'
-            from src.discovery import fetch,read_feed
-            from src.main import _load_all_sources
-            from datetime import datetime
-            from zoneinfo import ZoneInfo
-            from bs4 import BeautifulSoup
-            for src in _load_all_sources():
-                if src.id in ('mbp_132','osiedle_wroc_gajowice','osiedle_wroc_jagodno','osiedle_wroc_brochow'):
-                    try:
-                        doc=BeautifulSoup(fetch(src.url),'html.parser')
-                        print('Checked',src.id,doc.title.text.strip()[:55],len(doc.select('a[href]')))
-                        if src.id!='mbp_132':
-                            print('Links',[(a.get('href','')[:90],a.text.strip()[:55]) for a in doc.select('h2 a,h3 a')][:4])
-                    except Exception as exc: print('Unavailable',src.id,type(exc).__name__)
-            PY
+          persist-credentials: false
+      - run: |
+          python -m venv .checks
+          .checks/bin/python -m pip install -q -r requirements.txt
+          .checks/bin/python -m unittest discover -s tests
