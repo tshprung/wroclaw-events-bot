@@ -79,7 +79,7 @@ class FamilyTests(unittest.TestCase):
         self.assertFalse(PREFS.allows_locality("Warszawa"))
         self.assertFalse(PREFS.allows_locality(None))
         self.assertNotEqual(PREFS.policy_version, replace(PREFS, ages_months=(24, 60)).policy_version)
-        self.assertEqual(load_family_preferences().ages_months, (18, 60))
+        self.assertEqual(load_family_preferences().ages_months, (20, 60))
 
     def decision(self, **updates):
         data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[60], locality="Wrocław", location_evidence="Wrocław",

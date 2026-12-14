@@ -93,7 +93,7 @@ class ChildProgrammeTests(unittest.TestCase):
 
     def test_toddler_programme_without_numeric_age(self):
         quote = 'Zabawy sensoryczne dla maluchów.'
-        self.assertTrue(validate(data_for(quote, age=18, kind='toddler_program'), quote).relevant)
+        self.assertTrue(validate(data_for(quote, age=20, kind='toddler_program'), quote).relevant)
         self.assertFalse(validate(data_for(quote, age=60, kind='toddler_program'), quote).relevant)
 
     def test_targeted_childrens_theatre_is_allowed_even_with_seated_audience(self):
@@ -106,7 +106,7 @@ class ChildProgrammeTests(unittest.TestCase):
 
     def test_only_child_with_supported_evidence_survives(self):
         quote = 'Warsztaty dla dzieci 3-6 lat.'
-        decision = validate(data_for(quote, suitable_ages_months=[18, 60]), quote)
+        decision = validate(data_for(quote, suitable_ages_months=[20, 60]), quote)
         self.assertEqual(decision.suitable_ages_months, (60,))
 
     def test_stitched_or_paraphrased_activity_quote_is_not_verbatim(self):

@@ -25,7 +25,7 @@ AGE_QUOTE = "Zajęcia dla dzieci 1-6 lat."
 
 def age_evidence():
     return [dict(age_months=age, evidence_type="explicit_age", source_quote=AGE_QUOTE,
-                 activity_quote=AGE_QUOTE) for age in [18, 60]]
+                 activity_quote=AGE_QUOTE) for age in [20, 60]]
 
 
 WARSAW = tz.gettz('Europe/Warsaw')
@@ -187,7 +187,7 @@ class SeriesAndDescriptionTests(unittest.TestCase):
     def test_standalone_age_badge_excludes_toddler(self):
         prefs = load_family_preferences()
         self.assertEqual(_explicit_matches(BAAACH.title, prefs), (60,))
-        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[18, 60], locality='Wrocław', location_evidence='Wrocław',
+        data = dict(participation_access='open_family_activity', child_evidence=age_evidence(), is_cinema_screening=False, suitable_ages_months=[20, 60], locality='Wrocław', location_evidence='Wrocław',
                     confidence=0.9, reason='Model thinks both children fit', event_description='A theatre performance for ages 3+.')
         self.assertEqual(_validate_decision(data, BAAACH, 'Wrocław. ' + AGE_QUOTE, prefs).suitable_ages_months, (60,))
 

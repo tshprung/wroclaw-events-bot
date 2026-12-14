@@ -1,5 +1,5 @@
 version: 1
-ages_months: [18, 60]
+ages_months: [20, 60]
 # Either child may match. Weekdays/weekends, language, price and naps are unrestricted.
 # This is a configurable vicinity list, NOT a promise of a 30-minute journey.
 # Actual driving time requires a departure point and a routing service.
