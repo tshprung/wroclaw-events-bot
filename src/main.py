@@ -156,6 +156,7 @@ def _source_config_paths() -> list[pathlib.Path]:
     if override:
         return [pathlib.Path(p.strip()) for p in override.split(os.pathsep) if p.strip()]
     return [
+        pathlib.Path("./config/sources_family.yaml"),
         pathlib.Path("./config/sources_phase1.yaml"),
         pathlib.Path("./config/sources_osiedla.yaml"),
     ]
@@ -387,490 +388,64 @@ def _maybe_send_upcoming_digest(
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
-    load_dotenv()
-    # `load_dotenv()` does not override an already-set `DRY_RUN` (e.g. from shell).
-    # If the file defines DRY_RUN, treat that as authoritative for posting behavior.
-    env_file = pathlib.Path(".env")
-    if env_file.is_file():
-        file_vals = dotenv_values(env_file) or {}
-        if "DRY_RUN" in file_vals and file_vals["DRY_RUN"] is not None:
-            os.environ["DRY_RUN"] = str(file_vals["DRY_RUN"]).strip()
+    import argparse
+    from dataclasses import replace
+    from zoneinfo import ZoneInfo
+    from .contract import model
+    from .delivery import deliver, init_ledger, shortlist
+    from .discovery import collect
+    from .evidence import render
+    from .review import review
 
+    args = argparse.ArgumentParser()
+    args.add_argument("--dry-run", action="store_true")
+    args.add_argument("--scheduled", action="store_true")
+    options = args.parse_args()
+    load_dotenv(".env")
     settings = load_settings()
-    log.info("DRY_RUN effective=%r dry_run=%s", os.environ.get("DRY_RUN"), settings.dry_run)
-
-    tzinfo = tz.gettz(settings.timezone) or tz.tzlocal()
-    now_local = datetime.now(tzinfo)
-    if not _within_allowed_hours(now_local):
-        log.info("Outside allowed hours (%s). Exiting.", now_local.isoformat())
+    if options.dry_run:
+        settings = replace(settings,dry_run=True)
+    zone = ZoneInfo("Europe/Warsaw")
+    now = datetime.now(zone)
+    if not settings.dry_run and not _within_allowed_hours(now):
         return 0
-
-    lock = _SingleInstanceLock("./data/run.lock")
-    if not lock.acquire():
-        log.warning("Another run is already in progress (lock exists). Exiting.")
-        return 0
-
-    run_id = str(uuid.uuid4())
-    run_started = time.perf_counter()
-    log.info("Run %s starting at %s", run_id, now_local.isoformat())
-
-    session = requests.Session()
-    conn = connect(settings.db_path)
-    auto_disabled_ids = set(get_auto_disabled_source_ids(conn))
-    backoff_ids = set(get_source_backoff_ids(conn))
-    skipped_ids = auto_disabled_ids | backoff_ids
-    if auto_disabled_ids:
-        log.warning(
-            "Skipping legacy permanently auto-disabled sources (%d): %s",
-            len(auto_disabled_ids),
-            ", ".join(sorted(auto_disabled_ids)),
-        )
-    if backoff_ids:
-        log.info(
-            "Skipping temporarily backed-off sources (%d): %s",
-            len(backoff_ids),
-            ", ".join(sorted(backoff_ids)),
-        )
-    sources = [s for s in _load_all_sources() if s.enabled and s.id not in skipped_ids]
-
-    telegram: TelegramClient | None = None
-    if not settings.dry_run:
-        if not settings.telegram_bot_token or not settings.telegram_channel_id:
-            raise RuntimeError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID (or set DRY_RUN=1).")
-        telegram = TelegramClient(settings.telegram_bot_token)
-
-    total_ok = 0
-    total_fail = 0
-    new_events = 0
-
-    max_posts = int(os.environ.get("MAX_POSTS_PER_RUN", "30"))
-    posts_sent = 0
-    post_mode = os.environ.get("POST_MODE", "immediate").strip().lower()  # immediate|digest
-    # Queue new events and post after sorting (avoid per-source ordering bias).
-    # Each entry: (resolved_dt_or_none, msg, Event, verify_ssl)
-    post_queue: list[tuple[datetime | None, str, Event, bool]] = []
-    window_days, window_include_undated = load_window_options()
-    log.info(
-        "Event window: days=%d include_undated=%s TIMEZONE=%s (set via EVENT_WINDOW_* / TIMEZONE)",
-        window_days,
-        window_include_undated,
-        settings.timezone,
-    )
-
-    try:
-        now_utc = datetime.now(timezone.utc)
-        end_local = now_local + timedelta(days=window_days)
-        end_utc = end_local.astimezone(timezone.utc)
-        seen_days = int(os.environ.get("CROSSRUN_DEDUPE_SEEN_DAYS", "14"))
-        seen_days = max(1, min(seen_days, 60))
-        seen_since_utc = now_utc - timedelta(days=seen_days)
-        cross_run_seen: list[Event] = list_events_for_upcoming_digest(
-            conn,
-            now_utc=now_utc,
-            end_utc=end_utc,
-            seen_since_utc=seen_since_utc,
-            limit_scheduled=2000,
-            limit_recent_unknown=2000,
-        )
-        for src in sources:
-            if src.id in auto_disabled_ids or src.id in backoff_ids:
-                continue
+    if not settings.dry_run and not (settings.telegram_bot_token and settings.telegram_channel_id):
+        raise RuntimeError("Missing Telegram settings")
+    if not os.getenv("OPENAI_API_KEY"):
+        raise RuntimeError("Missing API key")
+    pathlib.Path("data").mkdir(exist_ok=True)
+    with open("data/family.lock","a") as lock:
+        if os.name=="posix":
+            import fcntl
             try:
-                source_started = time.perf_counter()
-                child_filter_started = 0.0
-                child_filter_seconds = 0.0
-                parser = parser_for_kind(src.kind)
-                events_raw: list[Event] = []
-                http_for_health: int = 200
-
-                if src.kind == "wroclaw_go":
-                    default_max_pages = max(1, min(30, int(os.environ.get("WROCLAW_GO_MAX_PAGES", "30"))))
-                    max_pages = src.max_pages if src.max_pages is not None else default_max_pages
-                    failed_first = False
-                    for page in range(1, max_pages + 1):
-                        page_url = _wroclaw_go_page_url(src.url, page)
-                        try:
-                            res = fetch_url(session, page_url, verify=src.verify_ssl)
-                        except requests.exceptions.RequestException:
-                            if page == 1:
-                                raise
-                            log.info("[%s] stopped pages at %d (request error after first page)", src.id, page)
-                            break
-                        http_for_health = res.status_code
-                        if res.status_code >= 400:
-                            if page == 1:
-                                _record_source_failure(
-                                    conn,
-                                    src,
-                                    auto_disabled_ids,
-                                    http_status=res.status_code,
-                                    error_kind="http_error",
-                                    error_detail=f"HTTP {res.status_code}",
-                                )
-                                total_fail += 1
-                                conn.commit()
-                                log.warning("[%s] HTTP %s", src.id, res.status_code)
-                                failed_first = True
-                            break
-                        batch = parser(src, res.text)
-                        if not batch:
-                            break
-                        events_raw.extend(batch)
-                    if failed_first:
-                        continue
-                    events_raw = _dedupe_events_by_url(events_raw)
-                    events_raw = collapse_wroclaw_go_twin_listings(events_raw, tzinfo)
-                elif src.kind == "krajownik_wroclaw_wydarzenia":
-                    failed_first = False
-                    seen_urls: set[str] = set()
-                    city_slug = "wroclaw"
-                    days = max(1, int(window_days) + 1)
-                    for delta in range(days):
-                        day_iso = (now_local + timedelta(days=delta)).date().isoformat()
-                        page_url = _krajownik_day_query_url(city_slug=city_slug, day_iso=day_iso)
-                        try:
-                            res = fetch_url(session, page_url, verify=src.verify_ssl)
-                        except requests.exceptions.RequestException:
-                            if delta == 0:
-                                raise
-                            log.info("[%s] skipped day=%s (request error)", src.id, day_iso)
-                            continue
-                        http_for_health = res.status_code
-                        if res.status_code >= 400:
-                            if delta == 0:
-                                _record_source_failure(
-                                    conn,
-                                    src,
-                                    auto_disabled_ids,
-                                    http_status=res.status_code,
-                                    error_kind="http_error",
-                                    error_detail=f"HTTP {res.status_code}",
-                                )
-                                total_fail += 1
-                                conn.commit()
-                                log.warning("[%s] HTTP %s", src.id, res.status_code)
-                                failed_first = True
-                            continue
-                        batch = parser(src, res.text)
-                        if not batch:
-                            continue
-                        fresh = [e for e in batch if e.url not in seen_urls]
-                        if not fresh:
-                            continue
-                        for e in fresh:
-                            seen_urls.add(e.url)
-                        events_raw.extend(fresh)
-                    if failed_first:
-                        continue
-                else:
-                    if src.kind == "facebook_event_search":
-                        res = fetch_facebook_event_search(session, src.url, verify=src.verify_ssl)
-                    else:
-                        res = fetch_url(session, src.url, verify=src.verify_ssl)
-                    http_for_health = res.status_code
-                    if res.status_code >= 400:
-                        _record_source_failure(
-                            conn,
-                            src,
-                            auto_disabled_ids,
-                            http_status=res.status_code,
-                            error_kind="http_error",
-                            error_detail=f"HTTP {res.status_code}",
-                        )
-                        total_fail += 1
-                        conn.commit()
-                        log.warning("[%s] HTTP %s", src.id, res.status_code)
-                        continue
-                    events_raw = parser(src, res.text)
-
-                events = filter_events_in_window(events_raw, now_local)
-                if len(events) < len(events_raw):
-                    log.info(
-                        "[%s] time window: kept %d/%d (now .. +%dd)",
-                        src.id,
-                        len(events),
-                        len(events_raw),
-                        window_days,
-                    )
-                events, n_excl = filter_out_excluded_events(events, now_local)
-                if n_excl:
-                    log.info("[%s] exclusions: dropped %d", src.id, n_excl)
-                events = collapse_wroclaw_go_same_detail_url(events, tzinfo)
-
-                lead_today = 0
-                lead_future = 0
-                lead_undated = 0
-                for e in events:
-                    r = resolve_when(e, now_local)
-                    if r is None:
-                        lead_undated += 1
-                    elif r.day == now_local.date():
-                        lead_today += 1
-                    else:
-                        lead_future += 1
-                if lead_today or lead_future or lead_undated:
-                    log.info(
-                        "[%s] lead-time: today=%d future=%d undated=%d",
-                        src.id,
-                        lead_today,
-                        lead_future,
-                        lead_undated,
-                    )
-                if (
-                    src.kind == "wroclaw_go"
-                    and events_raw
-                    and not events
-                ):
-                    s0 = events_raw[0]
-                    log.warning(
-                        "[%s] wroclaw.pl/go: 0 kept of %d. Example row title=%r raw_date_text=%r resolve_when=%r",
-                        src.id,
-                        len(events_raw),
-                        _short(s0.title, 100),
-                        s0.raw_date_text,
-                        resolve_when(s0, now_local),
-                    )
-
-                upsert_source_health(
-                    conn,
-                    src.id,
-                    src.url,
-                    ok=True,
-                    http_status=http_for_health,
-                    sample_count=len(events),
-                )
-                clear_source_backoff(conn, src.id)
-                total_ok += 1
-
-                new_for_source = 0
-                child_rejected = 0
-                for ev in events:
-                    # Dedupe against persisted history as well as earlier sources in this run.
-                    if should_skip_cross_source_duplicate(ev, cross_run_seen, tzinfo):
-                        continue
-                    fp = fingerprint(ev)
-                    child_started = time.perf_counter()
-                    child_decision = classify_event(
-                        conn,
-                        session,
-                        ev,
-                        fp,
-                        verify_ssl=src.verify_ssl,
-                    )
-                    child_filter_seconds += time.perf_counter() - child_started
-                    if not child_decision.relevant:
-                        child_rejected += 1
-                        log.info(
-                            "[%s] child filter: dropped title=%r confidence=%.2f reason=%s",
-                            src.id,
-                            _short(ev.title, 120),
-                            child_decision.confidence,
-                            _short(child_decision.reason, 180),
-                        )
-                        continue
-                    if insert_event_if_new(conn, fp, ev):
-                        cross_run_seen.append(ev)
-                        new_events += 1
-                        new_for_source += 1
-                        if _should_skip_due_to_min_notice(ev, now_local):
-                            log.info(
-                                "[%s] skip near-term notify (notice=%dm) url=%s title=%r",
-                                src.id,
-                                _min_event_notice_minutes(),
-                                ev.url,
-                                _short(ev.title, 120),
-                            )
-                            continue
-                        msg = _format_family_event(ev, now_local, child_decision)
-                        r = resolve_when(ev, now_local)
-                        when_dt: datetime | None = None
-                        if r is not None:
-                            if r.tm is not None:
-                                when_dt = datetime.combine(r.day, r.tm, tzinfo=now_local.tzinfo)
-                            else:
-                                # Whole-day resolution: order by start-of-day.
-                                when_dt = datetime.combine(r.day, dt_time.min, tzinfo=now_local.tzinfo)
-                        post_queue.append((when_dt, msg, ev, bool(src.verify_ssl)))
-
-                source_seconds = time.perf_counter() - source_started
-                log.info(
-                    "[%s] parsed=%d kept=%d child_rejected=%d new=%d "
-                    "time=%.2fs child_filter_time=%.2fs",
-                    src.id,
-                    len(events_raw),
-                    len(events),
-                    child_rejected,
-                    new_for_source,
-                    source_seconds,
-                    child_filter_seconds,
-                )
-
-                conn.commit()
-            except requests.exceptions.RequestException as e:
-                # Network/proxy blocks are common; avoid full stack traces spam.
-                _record_source_failure(
-                    conn,
-                    src,
-                    auto_disabled_ids,
-                    error_kind="request_error",
-                    error_detail=str(e)[:300],
-                )
-                conn.commit()
-                total_fail += 1
-                elapsed = time.perf_counter() - source_started if 'source_started' in locals() else 0.0
-                log.warning("[%s] request error after %.2fs: %s", src.id, elapsed, str(e)[:220])
-            except Exception as e:
-                _record_source_failure(
-                    conn,
-                    src,
-                    auto_disabled_ids,
-                    error_kind=type(e).__name__,
-                    error_detail=str(e)[:300],
-                )
-                conn.commit()
-                total_fail += 1
-                elapsed = time.perf_counter() - source_started if 'source_started' in locals() else 0.0
-                log.exception("[%s] failed after %.2fs: %s", src.id, elapsed, e)
-
-        def _queue_sort_key(it: tuple[datetime | None, str, Event, bool]) -> tuple[int, datetime]:
-            dtv = it[0]
-            if dtv is None:
-                # Undated last (only if window_include_undated=True).
-                return (1, datetime.max.replace(tzinfo=now_local.tzinfo))
-            return (0, dtv)
-
-        # Post after sorting by (date,time) across all sources.
-        if post_queue:
-            post_queue.sort(key=_queue_sort_key)
-
-        _maybe_send_upcoming_digest(
-            conn=conn,
-            now_local=now_local,
-            window_days=window_days,
-            settings=settings,
-            telegram=telegram,
-            sources=sources,
-        )
-
-        if post_mode == "digest" and post_queue:
-            sliced = post_queue[:max_posts]
-            lines = [msg for _dtv, msg, _ev, _vssl in sliced]
-            header = f"New events found: {len(lines)}"
-            body = "\n\n".join(lines)
-            digest_msg = f"{header}\n\n{body}"
+                fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+        conn = connect(settings.db_path)
+        try:
+            init_ledger(conn)
+            days = max(1,min(21,int(os.getenv("EVENT_WINDOW_DAYS","10"))))
+            notice = max(90,_min_event_notice_minutes())
+            print("Run",now.isoformat(),model(),"dry",settings.dry_run,flush=True)
+            rows = collect(conn,_load_all_sources(),now,days)
+            picks = review(conn,rows,now,days,notice,
+                           limit=int(os.getenv("FAMILY_REVIEW_LIMIT","28")))
+            clock = datetime.now(zone)
+            picks = [p for p in picks if p.event.start_at>=clock+timedelta(minutes=notice)]
+            selected = shortlist(conn,picks,clock)
             if settings.dry_run:
-                log.info("[DRY_RUN] Digest:\n%s", _short(digest_msg, 2000))
-            else:
-                assert telegram is not None
-                try:
-                    telegram.send_message(settings.telegram_channel_id, digest_msg)
-                    posts_sent += 1
-                except RuntimeError as e:
-                    log.error("Telegram digest failed (events are still saved): %s", e)
-
-        if post_mode != "digest" and post_queue:
-            for _dtv, msg, ev, vssl in post_queue[:max_posts]:
-                if settings.dry_run:
-                    log.info("[DRY_RUN] New: %s", _short(msg, 220))
-                    continue
-                # Safety: never post events that already started.
-                # (Some sources embed the date/time in titles; if parsing fails anywhere, this is the last gate.)
-                r_now = resolve_when(ev, now_local)
-                if r_now is not None and r_now.tm is not None:
-                    ev_start = datetime.combine(r_now.day, r_now.tm, tzinfo=now_local.tzinfo)
-                    if ev_start <= now_local:
-                        log.info(
-                            "Skip already-started event (start=%s now=%s) url=%s title=%r",
-                            ev_start.isoformat(),
-                            now_local.isoformat(),
-                            ev.url,
-                            _short(ev.title, 120),
-                        )
-                        continue
-                assert telegram is not None
-                try:
-                    # Best-effort: attach a cover image when the event page exposes one.
-                    img_url: str | None = None
-                    try:
-                        res2 = fetch_url(session, ev.url, verify=vssl)
-                        if res2.status_code < 400:
-                            img_url = extract_social_image_url(res2.final_url or ev.url, res2.text)
-                    except Exception:
-                        img_url = None
-
-                    if img_url:
-                        telegram.send_photo(settings.telegram_channel_id, img_url, caption=msg)
-                    else:
-                        telegram.send_message(settings.telegram_channel_id, msg)
-                    posts_sent += 1
-                except RuntimeError as e:
-                    log.error(
-                        "Telegram channel post failed (events are still saved): %s",
-                        e,
-                    )
-
-        # Admin alert on repeated failures/blocks
-        alerts = list_source_health_alerts(conn)
-        enabled_ids = {s.id for s in sources}
-        alerts = [a for a in alerts if a["source_id"] in enabled_ids]
-        if alerts:
-            lines = _format_admin_source_alert_lines(alerts, limit=20)
-            alert_msg = "Source alerts (consider skipping / fixing):\n\n" + "\n\n".join(lines)
-            if settings.admin_telegram_id:
-                if settings.dry_run:
-                    log.warning("[DRY_RUN] Admin alert would be sent:\n%s", _short(alert_msg, 2000))
-                else:
-                    assert telegram is not None
-                    try:
-                        telegram.send_message(
-                            settings.admin_telegram_id,
-                            alert_msg,
-                            disable_web_preview=True,
-                        )
-                    except RuntimeError as e:
-                        log.warning(
-                            "Admin Telegram alert failed (%s). "
-                            "Use your numeric user id, message /start to the bot in private chat, "
-                            "or unset ADMIN_TELEGRAM_ID. Alert text:\n%s",
-                            e,
-                            _short(alert_msg, 2000),
-                        )
-            else:
-                log.warning("%s", alert_msg)
-
-        if os.environ.get("EVENT_PRUNE_DISABLED", "").strip() != "1":
-            min_iv = int(os.environ.get("EVENT_PRUNE_MIN_INTERVAL_SEC", "21600"))
-            grace_h = float(os.environ.get("EVENT_PRUNE_GRACE_HOURS", "2"))
-            try:
-                removed = maybe_delete_past_events(
-                    conn,
-                    min_interval_seconds=max(0, min_iv),
-                    grace_hours=max(0.0, grace_h),
-                )
-            except sqlite3.Error as e:
-                log.warning("Past-event DB prune failed: %s", e)
-            else:
-                if removed is not None:
-                    conn.commit()
-                    if removed:
-                        log.info("Pruned %d past event row(s) from DB (grace=%sh)", removed, grace_h)
-
-        run_seconds = time.perf_counter() - run_started
-        log.info(
-            "Run done. sources_ok=%d sources_failed=%d new_events=%d posts_sent=%d total_time=%.2fs",
-            total_ok,
-            total_fail,
-            new_events,
-            posts_sent,
-            run_seconds,
-        )
-        return 0
-    finally:
-        lock.release()
+                for pick in selected:
+                    print(render(pick))
+            sent = deliver(conn,picks,clock,settings,TelegramClient(settings.telegram_bot_token))
+            print("Complete",len(rows),"candidates",len(picks),"eligible",len(selected),"selected",sent,"sent")
+            if options.scheduled and not settings.dry_run:
+                set_bot_meta_value(conn,"family_cron_finished",datetime.now(zone).isoformat())
+                conn.commit()
+            maybe_delete_past_events(conn,min_interval_seconds=21600,grace_hours=2)
+            conn.commit()
+            return 0
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

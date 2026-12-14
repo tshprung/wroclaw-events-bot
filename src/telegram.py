@@ -39,7 +39,7 @@ def message_chunks(text: str, limit: int = 4096) -> list[str]:
 class TelegramClient:
     token: str
 
-    def send_message(self, chat_id: str, text: str, *, disable_web_preview: bool = True) -> None:
+    def send_message(self, chat_id: str, text: str, *, disable_web_preview: bool = True) -> int | None:
         global _last_send_mono
         if len(text) > 4096:
             for chunk in message_chunks(text):
@@ -78,7 +78,12 @@ class TelegramClient:
                 log.warning("Telegram send HTTP error: %s", last_body)
                 raise RuntimeError(f"Telegram send failed: {last_body}")
             _last_send_mono = time.monotonic()
-            return
+            body = r.json()
+            if body.get("ok") is False:
+                raise RuntimeError("Telegram API rejected message")
+            if body.get("ok") is True:
+                return body.get("result", {}).get("message_id")
+            return None
 
         raise RuntimeError(
             f"Telegram send failed after retries (429): {last_body or r.text[:300]}"

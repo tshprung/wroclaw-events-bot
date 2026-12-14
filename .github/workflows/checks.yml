@@ -1,7 +1,7 @@
 name: Family discovery checks
 on:
   push:
-    branches: [family-discovery-20261214]
+    branches: [family-discovery-20261214, main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,9 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: python -m pip install -q -r requirements.txt
       - run: python -m unittest discover -s tests
-      - run: if [ -f src/survey.py ]; then python -m src.survey; fi
